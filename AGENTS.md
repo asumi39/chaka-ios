@@ -1,6 +1,6 @@
 # AGENTS.md — chaka-ios · Agent Handoff Handbook
 
-`chaka-ios` is the reserved native iOS client repository for **Chaka** (`SwiftUI` + `NEPacketTunnelProvider`), prepared from Day 1 to integrate `ChakaCore.xcframework` exported by `chaka-core/mobile`.
+`chaka-ios` is the native iOS client for **Chaka** (`SwiftUI`, `NEPacketTunnelProvider`, `SFSafariViewController`, `WKWebView`), embedding `ChakaCore.xcframework` exported by `chaka-core/mobile`.
 
 > Any AI agent taking over this repository should read this file together with [`docs/IOS-READINESS.md`](docs/IOS-READINESS.md), `chaka-core/AGENTS.md`, `chaka-core/docs/ARCHITECTURE.md`, and `chaka-core/docs/DESIGN-SYSTEM.md`. No prior chat history is required.
 
@@ -13,37 +13,54 @@
 | `asumi39/chaka-windows` | Public (MIT) | .NET 8 · WinUI 3 (`ARM64` + `x64`) · WebView2 · Inno Setup 6 | **Preview · `v0.1.0`** |
 | `asumi39/chaka-linux` | Public (MIT) | Rust · GTK4 / Libadwaita · systemd | Scaffold |
 | `asumi39/chaka-android` | Public (MIT) | Kotlin · Jetpack Compose · VpnService | **Preview · `v0.1.0`** |
-| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Reserved scaffold (not yet released)** |
+| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.0`** |
 
 ## Shared Product Principles & Non-Negotiable Invariants
 
-- **"Less is More" minimalism** + **V2-2d Obsidian Indigo** palette (`#0E1320` canvas, `#161E31` surface, `#7B9CFF` accent), Chakana emblem, and intentional country flag emojis.
-- **Zero hardcoded service domains**: Never embed private backend hostnames, IPs, or tokens in public code, tests, docs, or release notes. All runtime configuration, sync intervals, and announcements come from backend live runtime JSON.
+- **"Less is More" minimalism** + **V2-2d Obsidian Indigo** palette (`#0E1320` canvas, `#161D2E` surface, `#4E77CE`/`#6E96E8` accent, `#41D1E0` glacier), Chakana emblem, and intentional country flag emojis.
+- **Zero hardcoded service domains**: Never embed private backend hostnames, IPs, or tokens in public code, tests, docs, or release notes. All runtime configuration, sync intervals, update feeds, and announcements come from backend live runtime JSON.
 - **Five Day-1 iOS invariants** (see [`docs/IOS-READINESS.md`](docs/IOS-READINESS.md)):
-  1. **Process isolation**: Run `chaka-core` strictly inside `NEPacketTunnelProvider`; communicate with the SwiftUI host app only via small JSON payloads (App Groups + `sendProviderMessage`).
-  2. **50 MB Jetsam ceiling**: Call `mobile.ConfigureMobileMemory(28)` (`debug.SetMemoryLimit(28 MiB)`, `debug.SetGCPercent(10)`) immediately at extension startup.
-  3. **App Group container**: Inject all state paths from `group.xyz.asumi.chaka`; never hardcode global paths.
+  1. **Process isolation**: Run `chaka-core` strictly inside `NEPacketTunnelProvider` while VPN is active; communicate with the SwiftUI host app via `sendProviderMessage` + App Group `state-snapshot.json` + Darwin notification. Always call `ChakaCoreRuntime.shutdown()` in the host app before starting the tunnel.
+  2. **50 MB Jetsam ceiling**: Call `ChakaCoreRuntime.configureMemory(28)` (`debug.SetMemoryLimit(28 MiB)`, `debug.SetGCPercent(10)`) immediately in `PacketTunnelProvider.init()` and `startTunnel`.
+  3. **App Group container**: Inject all state paths from `group.xyz.asumi.chaka` (with safe Application Support fallback for unsigned Simulator builds).
   4. **Single-active Tailnet & `.mrs` rulesets**: Mutually exclusive `tsnet` stacks and binary `.mrs` rulesets minimize peak RAM.
-  5. **Direct FD TUN handoff**: Pass the packet tunnel file descriptor directly to `mobile.Start(tunFd)`.
+  5. **Duplicated FD TUN handoff**: `PacketTunnelProvider` calls `dup(rawFd)` before passing the descriptor into `ChakaCoreRuntime.start(tunFd:)` (MTU `4064`), avoiding double-close / `EXC_GUARD`.
+- **Single-embed runtime framework**: Link static `Frameworks/ChakaCore.xcframework` into dynamic `ChakaCoreRuntime.framework` (`embed: false`), embed `ChakaCoreRuntime.framework` once in `Chaka.app/Frameworks/`, and link it (`embed: false`) from `ChakaTunnel.appex`.
 - **4-tier HTTPS latency color scale**: `< 300 ms` green `#3ECF8E`, `300–699 ms` amber `#F0B429`, `700–1199 ms` warm orange `#F0883E`, `>= 1200 ms` / timeout red `#EF7A82`.
-- **Trilingual UI**: `en`, `zh-Hans`, `zh-Hant` with key-set parity tests.
+- **Trilingual UI**: `en`, `zh-Hans`, `zh-Hant` with automated key-set parity tests (`LocalizationTests`).
+- **Post-sign-in startup defaults**: `connectOnDemand` uses tri-state persistence (`IOSPreferences`) — off before sign-in, auto-enabled once after sign-in when unset, and always respecting explicit user toggles.
 
-## Current Repository Layout
+## Repository Layout
 
-- `Sources/ChakaTunnel/PacketTunnelProvider.swift`: Initial `NEPacketTunnelProvider` stub.
-- `Assets/AppIcon-1024.png`: V2-2d opaque 1024×1024 AppIcon.
-- `docs/IOS-READINESS.md`: Day-1 architectural invariants checklist.
+- `Packages/ChakaIOSKit/`: Pure Swift package (`ProtocolV1`, `LatencyTier`, `FlagCode`, `Localization`, `IOSPreferences`, `TunnelIPC`, `CoreClient`) + `ChakaIOSKitTests`.
+- `Sources/ChakaCoreRuntime/`: Shared dynamic wrapper around `ChakaCore.xcframework` (`APPLICATION_EXTENSION_API_ONLY = YES`).
+- `Sources/ChakaTunnel/`: `PacketTunnelProvider`, `Info.plist`, `ChakaTunnel.entitlements`.
+- `Sources/ChakaIOS/`: `App/ChakaIOSApp`, `Services/{TunnelManager,IOSPlatform,AppStore}`, `DesignSystem/{ChakaTheme,ChakanaEmblem}`, `Components/{PriorityBannerView,DailyActivityStrip}`, `Screens/{BootstrapView,SignInView,DashboardView,SettingsSheetView,AddTailnetSheetView,AnnouncementSheetView}`.
+- `Resources/Assets.xcassets/`: V2-2d `AppIcon`, `AccentColor` (`#4E77CE`), `LaunchBackground` (`#0E1320`).
+- `Config/`: `Signing.xcconfig` (unsigned-friendly defaults) + `Signing.local.xcconfig.example` (future Developer Team drop-in).
+- `project.yml`: XcodeGen spec targeting iOS 16.0+.
+- `scripts/`: `build-core.sh` (`gomobile bind -target=ios,iossimulator`), `package-unsigned-ipa.sh` (unsigned `arm64` `.ipa` + LF `SHA256SUMS.txt`).
+- `.github/workflows/ci.yml`: Runs `swift test`, builds `ChakaCore.xcframework`, verifies iOS Simulator Debug build, packages unsigned `arm64` `.ipa`, and publishes tagged GitHub Releases.
+
+## Build & Verification Commands
+
+```bash
+set -euo pipefail
+swift test --package-path Packages/ChakaIOSKit
+./scripts/build-core.sh
+./scripts/package-unsigned-ipa.sh
+```
 
 ## Known Pitfalls & Notes
 
-- Never weaken the 50 MB Jetsam budget or introduce duplicate `tsnet` instances inside the Network Extension.
-- When building `ChakaCore.xcframework` with `gomobile bind`, keep the Go runtime dependencies lean and test real peak RSS inside an actual device extension (Simulator does not enforce iOS Jetsam limits).
-- Share SwiftUI views, `ProtocolV1`, `Localization`, and `ChakaTheme` design tokens with `chaka-macos` wherever platform APIs allow.
+- Keep `Package.swift` under `Packages/ChakaIOSKit/` (never at repo root) so XcodeGen + Xcode avoid circular local package resolution.
+- Pin `golang.org/x/mobile` to `v0.0.0-20250606033058-a2a15c67f36f` (`GOTOOLCHAIN=local`) so `chaka-core/go.mod` stays at `go 1.24`.
+- Always use iOS 16-compatible 1-parameter `.onChange(of:)` closures and `ObservableObject`.
+- When adding an Apple Developer account, copy `Config/Signing.local.xcconfig.example` to `Config/Signing.local.xcconfig`, fill `DEVELOPMENT_TEAM`, and regenerate via `xcodegen generate`.
 
-## Current Status & Parity Roadmap
+## Current Status & Next Steps
 
-- **Current status**: Reserved scaffold + V2-2d AppIcon (`b2783df`). No Xcode project or release yet.
+- **Current status**: `v0.1.0` full parity implementation (`Preview · v0.1.0`) — unsigned CI/Simulator builds, `ChakaCore.xcframework` integration, `NEPacketTunnelProvider` with 28 MiB Jetsam guard, Obsidian Indigo SwiftUI UI, trilingual tests, and GitHub Actions CI/release pipeline.
 - **Next steps**:
-  1. Create Xcode / XcodeGen project with host app + `ChakaTunnel` Network Extension target and App Group entitlement `group.xyz.asumi.chaka`.
-  2. Build and embed `ChakaCore.xcframework` from `chaka-core/mobile`.
-  3. Reuse `chaka-macos` Obsidian Indigo UI architecture, `ASWebAuthenticationSession` for Tailscale OAuth, `WKWebView` H5 announcement modal, and trilingual localization.
+  - Attach a paid Apple Developer account via `Config/Signing.local.xcconfig` with **Network Extensions (Packet Tunnel)** and **App Groups** entitlements.
+  - Profile real peak RSS inside `ChakaTunnel.appex` on a physical iPhone/iPad (Simulator does not enforce iOS Jetsam limits) and validate Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand.

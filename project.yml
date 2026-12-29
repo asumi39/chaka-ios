@@ -1,0 +1,115 @@
+name: Chaka
+options:
+  bundleIdPrefix: xyz.asumi
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  xcodeVersion: "16.0"
+
+packages:
+  ChakaIOSKit:
+    path: Packages/ChakaIOSKit
+
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    ENABLE_BITCODE: NO
+    DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+    ALWAYS_SEARCH_USER_PATHS: NO
+
+targets:
+  ChakaCoreRuntime:
+    type: framework
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources/ChakaCoreRuntime
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: ChakaCoreRuntime
+        PRODUCT_BUNDLE_IDENTIFIER: $(CHAKA_BUNDLE_ID).runtime
+        INFOPLIST_FILE: Sources/ChakaCoreRuntime/Info.plist
+        APPLICATION_EXTENSION_API_ONLY: YES
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: YES
+        OTHER_LDFLAGS: "$(inherited) -lresolv"
+    dependencies:
+      - framework: Frameworks/ChakaCore.xcframework
+        embed: false
+
+  ChakaTunnel:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources/ChakaTunnel
+        excludes:
+          - Info.plist
+          - ChakaTunnel.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: ChakaTunnel
+        PRODUCT_BUNDLE_IDENTIFIER: $(CHAKA_BUNDLE_ID).tunnel
+        INFOPLIST_FILE: Sources/ChakaTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Sources/ChakaTunnel/ChakaTunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+    dependencies:
+      - target: ChakaCoreRuntime
+        embed: false
+      - package: ChakaIOSKit
+      - sdk: NetworkExtension.framework
+
+  Chaka:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources/ChakaIOS
+        excludes:
+          - Info.plist
+          - ChakaIOS.entitlements
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_NAME: Chaka
+        PRODUCT_BUNDLE_IDENTIFIER: $(CHAKA_BUNDLE_ID)
+        INFOPLIST_FILE: Sources/ChakaIOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Sources/ChakaIOS/ChakaIOS.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        ENABLE_PREVIEWS: NO
+    dependencies:
+      - target: ChakaCoreRuntime
+        embed: true
+      - target: ChakaTunnel
+        embed: true
+      - package: ChakaIOSKit
+      - sdk: NetworkExtension.framework
+      - sdk: SafariServices.framework
+      - sdk: WebKit.framework
+
+schemes:
+  Chaka:
+    build:
+      targets:
+        Chaka: all
+        ChakaTunnel: all
+        ChakaCoreRuntime: all
+    run:
+      config: Debug
+    archive:
+      config: Release

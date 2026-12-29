@@ -1,7 +1,8 @@
+Frameworks/*.xcframework
+Chaka.xcodeproj/
+build/
+dist/
 .build/
-.swiftpm/
-DerivedData/
-*.xcodeproj/xcuserdata/
-*.xcworkspace/xcuserdata/
-*.xcframework/
+Packages/ChakaIOSKit/.build/
+Config/Signing.local.xcconfig
 .DS_Store

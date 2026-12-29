@@ -1,0 +1,508 @@
+import ChakaIOSKit
+import Foundation
+import NetworkExtension
+
+enum BootstrapPhase: Equatable {
+    case loading
+    case failed(String)
+    case ready
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var phase: BootstrapPhase = .loading
+    @Published var state: StateSnapshot?
+    @Published var versionInfo: VersionInfo?
+    @Published var vpnStatus: NEVPNStatus = .invalid
+    @Published var delays: [String: Int] = [:]
+    @Published var isBootstrapping = false
+    @Published var isBusy = false
+    @Published var isTestingDelays = false
+    @Published var isCheckingUpdate = false
+    @Published var errorMessage: String?
+    @Published var updateError: String?
+    @Published var lastDiag: DiagResult?
+    @Published var activeAnnouncement: AnnouncementInfo?
+    @Published var selectedSettingsTab: SettingsTabID = .general
+    @Published var language: AppLanguage
+    @Published var connectOnDemand: Bool
+    @Published var dismissedUpdateVersion: String?
+    @Published var dismissedAnnouncements: Set<String>
+    @Published var sessionDismissedAnnouncements: Set<String> = []
+
+    let tunnelManager: TunnelManager
+    private let client: CoreClient
+    private let prefs: IOSPreferences
+    private var pollTask: Task<Void, Never>?
+    private var retryHandler: (() async -> Void)?
+    private var isInitialized = false
+
+    init(
+        tunnelManager: TunnelManager = TunnelManager(),
+        prefs: IOSPreferences = .makeShared()
+    ) {
+        self.tunnelManager = tunnelManager
+        self.client = CoreClient(transport: HybridIOSCoreTransport(tunnelManager: tunnelManager))
+        self.prefs = prefs
+
+        let hasAccount = TunnelIPC.hasPersistedAccount(in: tunnelManager.dataDirectory)
+        self.language = prefs.language
+        self.connectOnDemand = prefs.isConnectOnDemandEnabled(hasBoundAccount: hasAccount)
+        self.dismissedUpdateVersion = prefs.dismissedUpdateVersion
+        self.dismissedAnnouncements = prefs.dismissedAnnouncements
+
+        tunnelManager.onStatusChange = { [weak self] status in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.vpnStatus = status
+                if status == .connected || status == .disconnected {
+                    await self.refreshStateFromCore()
+                }
+            }
+        }
+        tunnelManager.onSnapshotPush = { [weak self] rawJSON in
+            Task { @MainActor [weak self] in
+                guard let self, let snap = self.client.decodeSnapshot(rawJSON) else { return }
+                self.applySnapshotIfChanged(snap)
+            }
+        }
+    }
+
+    var locale: ResolvedLocale { language.resolve() }
+    var l10n: L10n { L10n(locale: locale) }
+    var isBound: Bool { state?.account.bound == true }
+    var isConnected: Bool { state?.connected == true || vpnStatus == .connected }
+    var isConnecting: Bool { vpnStatus == .connecting || vpnStatus == .reasserting }
+    var trayState: TrayState {
+        if isConnected {
+            return state?.activeTailnetId?.isEmpty == false ? .proxyTailnet : .proxy
+        }
+        return .off
+    }
+    var appVersion: String {
+        if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
+            return v
+        }
+        return "0.1.0"
+    }
+    var updateInfo: UpdateInfo? { state?.update }
+    var hasUpdateAttention: Bool {
+        guard let status = updateInfo?.status else { return false }
+        return status == .updateAvailable || status == .updateRequired
+    }
+    var hasPendingTailnetAuth: Bool {
+        state?.tailnets.contains { $0.status == "starting" || $0.status == "needs_auth" } == true
+    }
+    var visibleError: String? {
+        if let errorMessage, !errorMessage.isEmpty { return errorMessage }
+        if let last = state?.lastError, !last.isEmpty { return last }
+        return nil
+    }
+    var canRetryError: Bool { retryHandler != nil }
+
+    var visibleUpdateBanner: UpdateInfo? {
+        guard let info = state?.update else { return nil }
+        if info.status == .updateRequired { return info }
+        if info.status == .updateAvailable {
+            return info.latestVersion == dismissedUpdateVersion ? nil : info
+        }
+        return nil
+    }
+
+    var pendingAnnouncement: AnnouncementInfo? {
+        guard let ann = state?.announcement,
+              ann.validURL != nil,
+              !ann.isExpired(),
+              !sessionDismissedAnnouncements.contains(ann.id) else {
+            return nil
+        }
+        if ann.once && dismissedAnnouncements.contains(ann.id) {
+            return nil
+        }
+        return ann
+    }
+
+    var activeLineDelay: Int? {
+        guard let item = state?.selectedNodeItem else { return nil }
+        let d = delays[item.name] ?? item.delayMs ?? 0
+        return d == 0 ? nil : d
+    }
+
+    func start(force: Bool = false) {
+        if !force && isInitialized && phase == .ready && state != nil {
+            return
+        }
+        guard !isBootstrapping else { return }
+        isBootstrapping = true
+        errorMessage = nil
+        if state == nil { phase = .loading }
+
+        Task {
+            do {
+                _ = await tunnelManager.loadManager()
+                vpnStatus = tunnelManager.currentStatus
+                let ver = try await client.getVersion()
+                let snap = try await client.fetchState()
+                if snap.account.bound {
+                    prefs.enablePostSignInDefaultsIfUnset()
+                }
+                versionInfo = ver
+                state = snap
+                connectOnDemand = prefs.isConnectOnDemandEnabled(hasBoundAccount: snap.account.bound)
+                isInitialized = true
+                phase = .ready
+                isBootstrapping = false
+                startPolling()
+                maybeClaimAnnouncement()
+                if snap.update?.autoCheck != false {
+                    checkForUpdates(force: false)
+                }
+            } catch {
+                isBootstrapping = false
+                errorMessage = error.localizedDescription
+                if state == nil {
+                    phase = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func refreshStateFromCore() async {
+        guard isInitialized else { return }
+        if let snap = try? await client.fetchState() {
+            applySnapshotIfChanged(snap)
+        }
+    }
+
+    func setLanguage(_ next: AppLanguage) {
+        language = next
+        prefs.language = next
+    }
+
+    func setConnectOnDemand(_ enabled: Bool) {
+        connectOnDemand = enabled
+        prefs.connectOnDemand = enabled
+        Task {
+            await tunnelManager.syncOnDemandPreference(enabled: enabled, hasBoundAccount: isBound)
+        }
+    }
+
+    func dismissError() {
+        retryHandler = nil
+        errorMessage = nil
+    }
+
+    func retryLastAction() {
+        guard let action = retryHandler else { return }
+        Task { await action() }
+    }
+
+    func dismissOptionalUpdate() {
+        guard let info = state?.update,
+              info.status == .updateAvailable,
+              let ver = info.latestVersion, !ver.isEmpty else {
+            return
+        }
+        dismissedUpdateVersion = ver
+        prefs.dismissedUpdateVersion = ver
+    }
+
+    func maybeClaimAnnouncement() {
+        guard let pending = pendingAnnouncement else { return }
+        if activeAnnouncement?.id == pending.id { return }
+        activeAnnouncement = pending
+    }
+
+    func dismissAnnouncement(_ ann: AnnouncementInfo) {
+        sessionDismissedAnnouncements.insert(ann.id)
+        if ann.once {
+            dismissedAnnouncements.insert(ann.id)
+            prefs.markAnnouncementDismissed(ann.id)
+        }
+        if activeAnnouncement?.id == ann.id {
+            activeAnnouncement = nil
+        }
+    }
+
+    func handleOpenURL(_ url: URL) {
+        let raw = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = raw.lowercased()
+        if lower.hasPrefix("chaka://auth") || lower.hasPrefix("asumi://bind") {
+            bindAccount(raw)
+        }
+    }
+
+    func bindAccount(_ input: String) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        runAction(retry: { [weak self] in self?.bindAccount(trimmed) }) {
+            let snap = try await self.client.bindAccount(input: trimmed)
+            if snap.account.bound {
+                self.prefs.enablePostSignInDefaultsIfUnset()
+            }
+            self.state = snap
+            self.connectOnDemand = self.prefs.isConnectOnDemandEnabled(hasBoundAccount: snap.account.bound)
+            await self.tunnelManager.syncOnDemandPreference(enabled: self.connectOnDemand, hasBoundAccount: snap.account.bound)
+            IOSPlatform.notificationHaptic(.success)
+            self.maybeClaimAnnouncement()
+        }
+    }
+
+    func refreshAccount() {
+        runAction(retry: { [weak self] in self?.refreshAccount() }) {
+            let snap = try await self.client.refreshAccount()
+            self.applySnapshotIfChanged(snap)
+            self.maybeClaimAnnouncement()
+        }
+    }
+
+    func signOut() {
+        runAction {
+            if self.isConnected || self.isConnecting {
+                await self.tunnelManager.stopTunnel()
+            }
+            let snap = try await self.client.unbindAccount()
+            self.state = snap
+            self.delays = [:]
+            self.lastDiag = nil
+            self.connectOnDemand = self.prefs.isConnectOnDemandEnabled(hasBoundAccount: false)
+            await self.tunnelManager.syncOnDemandPreference(enabled: false, hasBoundAccount: false)
+        }
+    }
+
+    func toggleConnect() {
+        if isConnected || isConnecting {
+            disconnectVPN()
+        } else {
+            connectVPN()
+        }
+    }
+
+    func connectVPN() {
+        errorMessage = nil
+        #if targetEnvironment(simulator)
+        errorMessage = l10n.text(.simulatorVpnUnsupported)
+        IOSPlatform.notificationHaptic(.warning)
+        return
+        #else
+        runAction(retry: { [weak self] in self?.connectVPN() }) {
+            try await self.tunnelManager.startTunnel(
+                connectOnDemand: self.connectOnDemand,
+                hasBoundAccount: self.isBound
+            )
+            IOSPlatform.notificationHaptic(.success)
+        }
+        #endif
+    }
+
+    func disconnectVPN() {
+        errorMessage = nil
+        Task {
+            await tunnelManager.stopTunnel()
+            IOSPlatform.selectionHaptic()
+        }
+    }
+
+    func setMode(_ mode: ProxyMode) {
+        runAction(retry: { [weak self] in self?.setMode(mode) }) {
+            let snap = try await self.client.setMode(mode: mode)
+            self.applySnapshotIfChanged(snap)
+            IOSPlatform.selectionHaptic()
+        }
+    }
+
+    func selectNode(_ nodeName: String) {
+        runAction(retry: { [weak self] in self?.selectNode(nodeName) }) {
+            let snap = try await self.client.selectNode(node: nodeName)
+            self.applySnapshotIfChanged(snap)
+            IOSPlatform.selectionHaptic()
+        }
+    }
+
+    func testDelays() {
+        guard !isTestingDelays, isConnected else { return }
+        isTestingDelays = true
+        Task {
+            defer { isTestingDelays = false }
+            do {
+                let report = try await client.testDelays()
+                delays = report.delays
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func addEmbeddedTailnet(_ params: AddEmbeddedTailnetParams, completion: @escaping (Bool) -> Void) {
+        guard !isBusy else {
+            completion(false)
+            return
+        }
+        isBusy = true
+        errorMessage = nil
+        Task {
+            defer { isBusy = false }
+            do {
+                _ = try await client.addEmbeddedTailnet(params)
+                let snap = try await client.fetchState()
+                applySnapshotIfChanged(snap)
+                completion(true)
+            } catch {
+                errorMessage = error.localizedDescription
+                completion(false)
+            }
+        }
+    }
+
+    func startTailnetLogin(_ params: StartTailnetLoginParams, completion: @escaping (TailnetProfile?) -> Void) {
+        guard !isBusy else {
+            completion(nil)
+            return
+        }
+        isBusy = true
+        errorMessage = nil
+        Task {
+            defer { isBusy = false }
+            do {
+                let prof = try await client.startTailnetLogin(params)
+                if let snap = try? await client.fetchState() {
+                    applySnapshotIfChanged(snap)
+                }
+                if let authURL = prof.authUrl, !authURL.isEmpty {
+                    IOSPlatform.openInSafari(authURL)
+                }
+                completion(prof)
+            } catch {
+                errorMessage = error.localizedDescription
+                completion(nil)
+            }
+        }
+    }
+
+    func cancelTailnetLogin(id: String) {
+        Task {
+            do {
+                let snap = try await client.cancelTailnetLogin(id: id)
+                applySnapshotIfChanged(snap)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func switchTailnet(id: String?) {
+        runAction(retry: { [weak self] in self?.switchTailnet(id: id) }) {
+            let snap: StateSnapshot
+            if let id {
+                snap = try await self.client.switchTailnet(id: id)
+            } else {
+                snap = try await self.client.disconnectTailnet()
+            }
+            self.applySnapshotIfChanged(snap)
+            IOSPlatform.selectionHaptic()
+        }
+    }
+
+    func removeTailnet(id: String) {
+        runAction {
+            _ = try await self.client.removeTailnet(id: id)
+            let snap = try await self.client.fetchState()
+            self.applySnapshotIfChanged(snap)
+        }
+    }
+
+    func runDiag() {
+        runAction(retry: { [weak self] in self?.runDiag() }) {
+            let result = try await self.client.runDiag()
+            self.lastDiag = result
+        }
+    }
+
+    func setAutoCheckUpdates(_ enabled: Bool) {
+        updateError = nil
+        Task {
+            do {
+                _ = try await client.setUpdateConfig(SetUpdateConfigParams(autoCheck: enabled))
+                let snap = try await client.fetchState()
+                applySnapshotIfChanged(snap)
+            } catch {
+                updateError = error.localizedDescription
+            }
+        }
+    }
+
+    func checkForUpdates(force: Bool = true) {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        updateError = nil
+        Task {
+            defer { isCheckingUpdate = false }
+            do {
+                _ = try await client.checkUpdate(
+                    CheckUpdateParams(
+                        currentVersion: appVersion,
+                        platform: "ios-arm64",
+                        force: force
+                    )
+                )
+                let snap = try await client.fetchState()
+                applySnapshotIfChanged(snap)
+            } catch {
+                if force {
+                    updateError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func openUpdatePage() {
+        guard let url = updateInfo?.actionURL else { return }
+        IOSPlatform.openInSafari(url)
+    }
+
+    private func applySnapshotIfChanged(_ next: StateSnapshot) {
+        let prevBound = isBound
+        if let current = state, current.isSemanticallyEqual(to: next) {
+            return
+        }
+        if !prevBound && next.account.bound {
+            prefs.enablePostSignInDefaultsIfUnset()
+        }
+        state = next
+        connectOnDemand = prefs.isConnectOnDemandEnabled(hasBoundAccount: next.account.bound)
+        maybeClaimAnnouncement()
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task {
+            while !Task.isCancelled {
+                let ns: UInt64 = hasPendingTailnetAuth ? 1_500_000_000 : 5_000_000_000
+                try? await Task.sleep(nanoseconds: ns)
+                guard !Task.isCancelled else { break }
+                if let snap = try? await client.fetchState() {
+                    applySnapshotIfChanged(snap)
+                }
+            }
+        }
+    }
+
+    private func runAction(retry: (() -> Void)? = nil, _ operation: @escaping () async throws -> Void) {
+        guard !isBusy else { return }
+        retryHandler = nil
+        isBusy = true
+        errorMessage = nil
+        Task {
+            defer { isBusy = false }
+            do {
+                try await operation()
+            } catch {
+                if let retry {
+                    self.retryHandler = { retry() }
+                }
+                self.errorMessage = error.localizedDescription
+                IOSPlatform.notificationHaptic(.error)
+            }
+        }
+    }
+}

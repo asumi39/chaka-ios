@@ -1,0 +1,6 @@
+// Copy this file to Signing.local.xcconfig (gitignored) when ready to sign with
+// an Apple Developer account. Replace values with your own Team ID & bundle prefix.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+CHAKA_BUNDLE_ID = xyz.asumi.chaka
+CHAKA_APP_GROUP = group.xyz.asumi.chaka
+CODE_SIGN_STYLE = Automatic
