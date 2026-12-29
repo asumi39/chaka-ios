@@ -32,7 +32,7 @@ final class TunnelManager: @unchecked Sendable {
     var onStatusChange: (@Sendable (NEVPNStatus) -> Void)?
     var onSnapshotPush: (@Sendable (String) -> Void)?
 
-    private let stateQueue = DispatchQueue(label: "xyz.asumi.chaka.ios.tunnelmgr")
+    private let stateQueue = DispatchQueue(label: "\(Bundle.main.bundleIdentifier ?? "xyz.asumi.chaka").ios.tunnelmgr")
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
     private var darwinObserverRegistered = false
@@ -265,7 +265,7 @@ final class TunnelManager: @unchecked Sendable {
             }
         }
 
-        let name = CFNotificationName(TunnelIPC.stateChangedNotification as CFString)
+        let name = CFNotificationName(TunnelIPC.stateChangedNotificationName(for: appGroupID) as CFString)
         let observer = Unmanaged.passUnretained(self).toOpaque()
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),

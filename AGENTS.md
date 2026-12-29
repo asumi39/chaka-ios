@@ -8,12 +8,12 @@
 
 | Repository | Visibility | Stack | Status |
 | --- | --- | --- | --- |
-| `asumi39/chaka-core` | Public (MIT) | Go 1.24 · `mihomo v1.19.36` · `sing-tun@v0.4.30` | **Production · `v0.1.1`** |
-| `asumi39/chaka-macos` | Public (MIT) | SwiftPM · SwiftUI · AppKit · WKWebView | **Production · `v0.1.1`** |
+| `asumi39/chaka-core` | Public (MIT) | Go 1.24 · `mihomo v1.19.36` · `sing-tun@v0.4.30` | **Production · `v0.1.3`** |
+| `asumi39/chaka-macos` | Public (MIT) | SwiftPM · SwiftUI · AppKit · WKWebView | **Production · `v0.1.4` (`main`)** |
 | `asumi39/chaka-windows` | Public (MIT) | .NET 8 · WinUI 3 (`ARM64` + `x64`) · WebView2 · Inno Setup 6 | **Preview · `v0.1.1`** |
 | `asumi39/chaka-linux` | Public (MIT) | Rust · GTK4 / Libadwaita · systemd | Scaffold |
 | `asumi39/chaka-android` | Public (MIT) | Kotlin · Jetpack Compose · VpnService | **Preview · `v0.1.0`** |
-| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.0`** |
+| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.1` (`main`)** |
 
 ## Shared Product Principles & Non-Negotiable Invariants
 
@@ -61,7 +61,7 @@ swift test --package-path Packages/ChakaIOSKit
 
 ## Current Status & Next Steps
 
-- **Current status**: `v0.1.0` full parity implementation (`Preview · v0.1.0`) — unsigned CI/Simulator builds, `ChakaCore.xcframework` integration, `NEPacketTunnelProvider` with 28 MiB Jetsam guard, Obsidian Indigo SwiftUI UI, trilingual tests, and GitHub Actions CI/release pipeline.
+- **Current status**: `0.1.1` on `main` — adds `PrivacyInfo.xcprivacy` to `Chaka`, `ChakaTunnel`, and `ChakaCoreRuntime`, declares `ITSAppUsesNonExemptEncryption = false`, parameterizes Darwin notification / logger / queue / URL identifiers dynamically from configured bundle ID & App Group, adds `scripts/archive-and-export.sh` (supporting local automatic signing and headless CI Cloud-Managed TestFlight upload), and keeps unsigned Simulator + IPA CI verification green when secrets are unset.
 - **Next steps**:
-  - Attach a paid Apple Developer account via `Config/Signing.local.xcconfig` with **Network Extensions (Packet Tunnel)** and **App Groups** entitlements.
+  - Configure App IDs, App Group, App Store Connect record, and Admin ASC API Key secrets (`APPLE_TEAM_ID`, `APPLE_API_KEY_*`, `CHAKA_BUNDLE_ID`, `CHAKA_APP_GROUP`), then tag `v0.1.1` or dispatch CI with `upload_testflight: true` to upload to TestFlight.
   - Profile real peak RSS inside `ChakaTunnel.appex` on a physical iPhone/iPad (Simulator does not enforce iOS Jetsam limits) and validate Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand.

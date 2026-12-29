@@ -3,8 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${CHAKA_VERSION:-0.1.0}"
-BUILD_NUMBER="${CHAKA_BUILD_NUMBER:-1}"
+VERSION="${CHAKA_VERSION:-0.1.1}"
+BUILD_NUMBER="${CHAKA_BUILD_NUMBER:-2}"
 DERIVED="$REPO_DIR/build/DerivedData"
 DIST_DIR="$REPO_DIR/dist"
 IPA_NAME="Chaka-${VERSION}-ios-arm64-unsigned.ipa"
@@ -40,11 +40,16 @@ xcodebuild \
 APP_PATH="$DERIVED/Build/Products/Release-iphoneos/Chaka.app"
 test -d "$APP_PATH"
 
-echo "==> Validating bundle metadata, architectures, and single runtime embedding..."
+echo "==> Validating bundle metadata, architectures, privacy manifests, and single runtime embedding..."
 plutil -lint "$APP_PATH/Info.plist"
 actual_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")"
 if [[ "$actual_ver" != "$VERSION" ]]; then
   echo "CFBundleShortVersionString mismatch: expected ${VERSION}, got ${actual_ver}" >&2
+  exit 1
+fi
+encryption_flag="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$APP_PATH/Info.plist" 2>/dev/null || true)"
+if [[ "$encryption_flag" != "false" ]]; then
+  echo "Expected ITSAppUsesNonExemptEncryption=false in Chaka.app/Info.plist, got '${encryption_flag}'" >&2
   exit 1
 fi
 
@@ -56,6 +61,14 @@ if [[ -e "$APPEX_PATH/Frameworks/ChakaCoreRuntime.framework" ]]; then
   echo "ChakaCoreRuntime.framework must not be duplicated inside ChakaTunnel.appex/Frameworks" >&2
   exit 1
 fi
+
+for manifest in \
+  "$APP_PATH/PrivacyInfo.xcprivacy" \
+  "$APPEX_PATH/PrivacyInfo.xcprivacy" \
+  "$RUNTIME_PATH/PrivacyInfo.xcprivacy"; do
+  test -f "$manifest" || { echo "Missing PrivacyInfo.xcprivacy: $manifest" >&2; exit 1; }
+  plutil -lint "$manifest" >/dev/null
+done
 
 for bin in \
   "$APP_PATH/Chaka" \

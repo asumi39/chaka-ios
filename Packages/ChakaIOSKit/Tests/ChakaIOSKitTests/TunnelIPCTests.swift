@@ -57,4 +57,31 @@ final class TunnelIPCTests: XCTestCase {
             XCTAssertEqual(err.code, "not_initialized")
         }
     }
+
+    func testStateChangedNotificationNameAndResolveAppGroupID() {
+        XCTAssertEqual(
+            TunnelIPC.stateChangedNotificationName(for: "group.xyz.asumi.chaka"),
+            "xyz.asumi.chaka.stateChanged"
+        )
+        XCTAssertEqual(
+            TunnelIPC.stateChangedNotificationName(for: "group.com.example.chaka"),
+            "com.example.chaka.stateChanged"
+        )
+        XCTAssertEqual(
+            TunnelIPC.stateChangedNotificationName(for: "com.example.chaka"),
+            "com.example.chaka.stateChanged"
+        )
+        XCTAssertEqual(
+            TunnelIPC.stateChangedNotificationName(for: "   "),
+            TunnelIPC.stateChangedNotification
+        )
+        XCTAssertEqual(
+            TunnelIPC.stateChangedNotificationName(for: "group."),
+            TunnelIPC.stateChangedNotification
+        )
+        XCTAssertEqual(
+            TunnelIPC.resolveAppGroupID(),
+            TunnelIPC.defaultAppGroupID
+        )
+    }
 }

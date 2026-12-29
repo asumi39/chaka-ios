@@ -5,13 +5,24 @@ on:
     branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: 'Upload signed archive to TestFlight (requires Apple signing secrets)'
+        required: false
+        default: false
+        type: boolean
+      build_number:
+        description: 'Optional explicit CFBundleVersion override for TestFlight'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 env:
-  CHAKA_VERSION: "0.1.0"
-  CHAKA_BUILD_NUMBER: "1"
+  CHAKA_VERSION: "0.1.1"
+  CHAKA_BUILD_NUMBER: "2"
 
 jobs:
   build:
@@ -58,7 +69,7 @@ jobs:
           GOTOOLCHAIN: local
         run: |
           set -euo pipefail
-          chmod +x chaka-ios/scripts/build-core.sh chaka-ios/scripts/package-unsigned-ipa.sh
+          chmod +x chaka-ios/scripts/build-core.sh chaka-ios/scripts/package-unsigned-ipa.sh chaka-ios/scripts/archive-and-export.sh
           chaka-ios/scripts/build-core.sh
 
       - name: Verify iOS Simulator Debug build
@@ -82,6 +93,55 @@ jobs:
           CHAKA_VERSION: ${{ env.CHAKA_VERSION }}
           CHAKA_BUILD_NUMBER: ${{ env.CHAKA_BUILD_NUMBER }}
         run: ./scripts/package-unsigned-ipa.sh
+
+      - name: Signed iOS archive and optional TestFlight upload
+        working-directory: chaka-ios
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          API_KEY_P8_B64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          CHAKA_BUNDLE_ID: ${{ secrets.CHAKA_BUNDLE_ID || 'xyz.asumi.chaka' }}
+          CHAKA_APP_GROUP: ${{ secrets.CHAKA_APP_GROUP || 'group.xyz.asumi.chaka' }}
+          CHAKA_VERSION: ${{ env.CHAKA_VERSION }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          UPLOAD_INPUT: ${{ inputs.upload_testflight }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPLE_TEAM_ID" || -z "$API_KEY_P8_B64" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER_ID" ]]; then
+            echo "Apple signing secrets not configured; skipping signed archive & TestFlight upload."
+            exit 0
+          fi
+          KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$API_KEY_P8_B64" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+          SHOULD_UPLOAD=0
+          if [[ "$REF_NAME" == refs/tags/v* || "$UPLOAD_INPUT" == "true" ]]; then
+            SHOULD_UPLOAD=1
+          fi
+
+          if [[ -n "$INPUT_BUILD_NUMBER" ]]; then
+            EFFECTIVE_BUILD_NUMBER="$INPUT_BUILD_NUMBER"
+          elif [[ "$SHOULD_UPLOAD" -eq 1 ]]; then
+            EFFECTIVE_BUILD_NUMBER="${{ github.run_number }}"
+          else
+            EFFECTIVE_BUILD_NUMBER="${{ env.CHAKA_BUILD_NUMBER }}"
+          fi
+
+          FLAGS=(--cloud-signing)
+          if [[ "$SHOULD_UPLOAD" -eq 1 ]]; then
+            FLAGS+=(--upload)
+          fi
+
+          CHAKA_BUILD_NUMBER="$EFFECTIVE_BUILD_NUMBER" \
+          APPLE_API_KEY_PATH="$KEY_PATH" \
+          ./scripts/archive-and-export.sh "${FLAGS[@]}"
+
+      - name: Clean up ASC API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Upload iOS artifacts
         uses: actions/upload-artifact@v4
@@ -144,24 +204,24 @@ jobs:
           ipa = f"Chaka-{ver}-ios-arm64-unsigned.ipa"
 
           notes = textwrap.dedent(f"""\
-          ## Chaka {tag} for iOS (Preview · Unsigned IPA)
+          ## Chaka {tag} for iOS
 
-          Native iOS client (`SwiftUI`, `NEPacketTunnelProvider`, `SFSafariViewController`, `WKWebView`) embedding `ChakaCore.xcframework` from `chaka-core` `v{ver}`.
+          Native iOS client (`SwiftUI`, `NEPacketTunnelProvider`, `SFSafariViewController`, `WKWebView`) embedding `ChakaCore.xcframework` from `chaka-core` `0.1.x`.
 
           ### Downloads
 
           | Variant | File | SHA-256 |
           | --- | --- | --- |
-          | **iOS ARM64 (Unsigned)** | `{ipa}` | `{sums[ipa]}` |
+          | **iOS ARM64 (Unsigned Preview)** | `{ipa}` | `{sums[ipa]}` |
 
           ### Highlights
-          - **Day-1 iOS Jetsam & isolation invariants**: `ChakaCore` runs strictly inside `ChakaTunnel.appex` when connected, enforces `MobileConfigureMobileMemory(28)` (`GOMEMLIMIT=28MiB`, `GOGC=10`), duplicates the kernel `utun` FD (`dup`), and uses a single shared `ChakaCoreRuntime.framework` so the Go engine is embedded only once in `Chaka.app/Frameworks/`.
-          - **V2-2d Obsidian Indigo UI**: D4-symmetric Chakana emblem, horizontal connection deck, quota + 14-day activity strip, smart Tailnet chip strip, grouped line cards with country flags and 4-tier HTTPS latency grading, and `Smart | Global` footer.
-          - **Full desktop/Android feature parity**: 4-tab Settings sheet (`General` / `Network` / `Updates` / `Account`), official Tailscale browser OAuth, WebView H5 announcement modal (`--chaka-*` CSS tokens + `window.chaka` bridge), `chaka://auth` / `asumi://bind` deep links, trilingual UI (`en` / `zh-Hans` / `zh-Hant`), and tri-state post-sign-in `Connect on Demand`.
+          - **TestFlight & App Store compliance**: Added `PrivacyInfo.xcprivacy` across `Chaka`, `ChakaTunnel`, and `ChakaCoreRuntime`, declared `ITSAppUsesNonExemptEncryption = false`, and added Cloud-Managed TestFlight archive/upload workflow (`scripts/archive-and-export.sh`).
+          - **Dynamic Bundle ID & App Group wiring**: Derived Darwin notification names, logger subsystems, queue labels, and URL scheme metadata dynamically from configured bundle identifiers / App Groups.
+          - **Day-1 iOS Jetsam & isolation invariants**: `ChakaCore` runs strictly inside `ChakaTunnel.appex` when connected, enforces `MobileConfigureMobileMemory(28)` (`GOMEMLIMIT=28MiB`, `GOGC=10`), duplicates the kernel `utun` FD (`dup`), and embeds `ChakaCoreRuntime.framework` once in `Chaka.app/Frameworks/`.
 
           ### Requirements & Signing Note
           - iOS 16.0 or later (`arm64`)
-          - This preview `.ipa` is **unsigned** (no Apple Developer Team certificate attached yet). To run Packet Tunnel VPN on a physical iPhone/iPad, re-sign both `Chaka.app` and `ChakaTunnel.appex` with a paid Apple Developer account that enables **Network Extensions (Packet Tunnel)** and **App Groups** (`group.xyz.asumi.chaka`), or configure `Config/Signing.local.xcconfig` when building from source.
+          - When Apple signing secrets are configured in CI, tagged builds automatically upload signed TestFlight builds via Apple Cloud-Managed signing. The attached GitHub Release `.ipa` remains unsigned for source-build / inspection parity.
 
           ### Verification
           ```bash

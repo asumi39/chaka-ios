@@ -8,6 +8,19 @@ public enum TunnelIPC {
     public static let snapshotFileName = "state-snapshot.json"
     public static let accountFileName = "account.json"
 
+    public static func stateChangedNotificationName(for appGroupID: String) -> String {
+        let trimmed = appGroupID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return stateChangedNotification
+        }
+        let base = trimmed.hasPrefix("group.") ? String(trimmed.dropFirst("group.".count)) : trimmed
+        let normalized = base.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !normalized.isEmpty else {
+            return stateChangedNotification
+        }
+        return "\(normalized).stateChanged"
+    }
+
     // Virtual TUN addressing matching `chaka-core/overlay` mobile FD handoff mode.
     public static let tunIPv4Address = "172.19.0.1"
     public static let tunIPv4Mask = "255.255.255.252"

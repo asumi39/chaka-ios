@@ -16,9 +16,10 @@ import os.log
 /// - Persists `state-snapshot.json` into the shared App Group container and broadcasts a
 ///   Darwin notification whenever the core snapshot changes.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
-    private let logger = Logger(subsystem: "xyz.asumi.chaka.tunnel", category: "tunnel")
-    private let rpcQueue = DispatchQueue(label: "xyz.asumi.chaka.tunnel.rpc", qos: .userInitiated)
-    private let pathQueue = DispatchQueue(label: "xyz.asumi.chaka.tunnel.path", qos: .utility)
+    private static let extensionBundleID = Bundle(for: PacketTunnelProvider.self).bundleIdentifier ?? "xyz.asumi.chaka.tunnel"
+    private let logger = Logger(subsystem: extensionBundleID, category: "tunnel")
+    private let rpcQueue = DispatchQueue(label: "\(extensionBundleID).rpc", qos: .userInitiated)
+    private let pathQueue = DispatchQueue(label: "\(extensionBundleID).path", qos: .utility)
 
     private var pathMonitor: NWPathMonitor?
     private var lastPathFingerprint: String?
@@ -243,7 +244,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func postStateChangedNotification() {
-        let name = CFNotificationName(TunnelIPC.stateChangedNotification as CFString)
+        let name = CFNotificationName(TunnelIPC.stateChangedNotificationName(for: appGroupID) as CFString)
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             name,
@@ -255,7 +256,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func makeError(code: Int, message: String) -> NSError {
         NSError(
-            domain: "xyz.asumi.chaka.tunnel",
+            domain: Self.extensionBundleID,
             code: code,
             userInfo: [NSLocalizedDescriptionKey: message]
         )
