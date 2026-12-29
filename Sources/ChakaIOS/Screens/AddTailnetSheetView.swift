@@ -187,7 +187,7 @@ struct AddTailnetSheetView: View {
             Text(label)
                 .font(ChakaFont.captionStrong)
                 .foregroundStyle(ChakaTheme.muted)
-            TextField("", text: text, prompt: Text(placeholder).foregroundStyle(ChakaTheme.faint))
+            TextField("", text: text, prompt: Text(placeholder).foregroundColor(ChakaTheme.faint))
                 .font(ChakaFont.meta)
                 .foregroundStyle(ChakaTheme.porcelain)
                 .textInputAutocapitalization(.never)

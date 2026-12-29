@@ -82,7 +82,7 @@ struct SignInView: View {
                                 TextField(
                                     "",
                                     text: $linkInput,
-                                    prompt: Text(l10n.text(.signInPlaceholder)).foregroundStyle(ChakaTheme.faint)
+                                    prompt: Text(l10n.text(.signInPlaceholder)).foregroundColor(ChakaTheme.faint)
                                 )
                                 .font(ChakaFont.meta)
                                 .foregroundStyle(ChakaTheme.porcelain)
