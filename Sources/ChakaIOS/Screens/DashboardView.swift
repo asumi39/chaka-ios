@@ -19,7 +19,11 @@ struct DashboardView: View {
                 headerBar
 
                 ScrollView {
-                    LazyVStack(spacing: ChakaTheme.sectionGap) {
+                    // spacing 0 + per-section bottom padding: node rows are
+                    // direct LazyVStack children so only visible rows build.
+                    // (Previously linesSection was ONE lazy item whose inner
+                    // VStack eagerly built every node row on first frame.)
+                    LazyVStack(spacing: 0) {
                         if store.visibleError != nil || store.visibleUpdateBanner != nil {
                             PriorityBannerView(
                                 l10n: l10n,
@@ -31,12 +35,14 @@ struct DashboardView: View {
                                 onOpenUpdate: { store.openUpdatePage() },
                                 onDismissUpdate: { store.dismissOptionalUpdate() }
                             )
+                            .padding(.bottom, ChakaTheme.sectionGap)
                         }
 
-                        heroDeck
-                        quotaCard
-                        tailnetStrip
-                        linesSection
+                        heroDeck.padding(.bottom, ChakaTheme.sectionGap)
+                        quotaCard.padding(.bottom, ChakaTheme.sectionGap)
+                        tailnetStrip.padding(.bottom, ChakaTheme.sectionGap)
+                        linesHeader.padding(.bottom, 8)
+                        linesRows
                     }
                     .padding(.horizontal, ChakaTheme.pageMargin)
                     .padding(.bottom, 16)
@@ -331,150 +337,84 @@ struct DashboardView: View {
         }
     }
 
-    private var linesSection: some View {
-        let groups = store.state?.groups ?? []
-        return VStack(spacing: 8) {
-            HStack {
-                Text(l10n.text(.lines))
-                    .font(ChakaFont.metaMedium)
-                    .foregroundStyle(ChakaTheme.muted)
-                Spacer()
-                Button {
-                    store.testDelays()
-                } label: {
-                    HStack(spacing: 5) {
-                        if store.isTestingDelays {
-                            ProgressView()
-                                .scaleEffect(0.7)
-                                .tint(ChakaTheme.cobaltBright)
-                        } else {
-                            Image(systemName: "gauge.with.dots.needle.67percent")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(store.isConnected ? ChakaTheme.cobaltBright : ChakaTheme.faint)
-                        }
-                        Text(l10n.text(.ping))
-                            .font(ChakaFont.captionStrong)
-                            .foregroundStyle(store.isConnected ? ChakaTheme.porcelain : ChakaTheme.faint)
+    private var linesHeader: some View {
+        HStack {
+            Text(l10n.text(.lines))
+                .font(ChakaFont.metaMedium)
+                .foregroundStyle(ChakaTheme.muted)
+            Spacer()
+            Button {
+                store.testDelays()
+            } label: {
+                HStack(spacing: 5) {
+                    if store.isTestingDelays {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                            .tint(ChakaTheme.cobaltBright)
+                    } else {
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(store.isConnected ? ChakaTheme.cobaltBright : ChakaTheme.faint)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: ChakaTheme.radiusInner).fill(ChakaTheme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: ChakaTheme.radiusInner).strokeBorder(ChakaTheme.hairline, lineWidth: 1))
+                    Text(l10n.text(.ping))
+                        .font(ChakaFont.captionStrong)
+                        .foregroundStyle(store.isConnected ? ChakaTheme.porcelain : ChakaTheme.faint)
                 }
-                .disabled(!store.isConnected || store.isTestingDelays)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: ChakaTheme.radiusInner).fill(ChakaTheme.surface))
+                .overlay(RoundedRectangle(cornerRadius: ChakaTheme.radiusInner).strokeBorder(ChakaTheme.hairline, lineWidth: 1))
             }
-
-            if groups.isEmpty {
-                VStack(spacing: 4) {
-                    Text(l10n.text(.noLinesAvailable))
-                        .font(ChakaFont.bodyStrong)
-                        .foregroundStyle(ChakaTheme.muted)
-                    Text(l10n.text(.refreshToSyncLines))
-                        .font(ChakaFont.caption)
-                        .foregroundStyle(ChakaTheme.faint)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
-                .background(RoundedRectangle(cornerRadius: ChakaTheme.radiusCard).fill(ChakaTheme.surface))
-                .overlay(RoundedRectangle(cornerRadius: ChakaTheme.radiusCard).strokeBorder(ChakaTheme.hairline, lineWidth: 1))
-            } else {
-                ForEach(groups) { group in
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(l10n.groupLabel(id: group.id, fallback: group.label))
-                            .font(ChakaFont.captionStrong)
-                            .foregroundStyle(ChakaTheme.faint)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 10)
-                            .padding(.bottom, 6)
-
-                        ForEach(Array(group.nodes.enumerated()), id: \.element.id) { idx, node in
-                            if idx > 0 {
-                                Rectangle()
-                                    .fill(ChakaTheme.hairline)
-                                    .frame(height: 1)
-                                    .padding(.horizontal, 12)
-                            }
-                            nodeRow(node)
-                        }
-                    }
-                    .background(RoundedRectangle(cornerRadius: ChakaTheme.radiusCard).fill(ChakaTheme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: ChakaTheme.radiusCard).strokeBorder(ChakaTheme.hairline, lineWidth: 1))
-                }
-            }
+            .disabled(!store.isConnected || store.isTestingDelays)
         }
     }
 
-    private func nodeRow(_ node: NodeItem) -> some View {
-        let isSelected = node.name == store.state?.selectedNode
-        let delayMs = store.delays[node.name] ?? node.delayMs
-        let tag = l10n.compactTag(node.compactTag)
-
-        return Button {
-            store.selectNode(node.name)
-        } label: {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(isSelected ? ChakaTheme.cobaltBright : .clear)
-                    .frame(width: 3, height: 22)
-
-                if !node.flagEmoji.isEmpty {
-                    Text(node.flagEmoji).font(.system(size: 15))
-                } else {
-                    Image(systemName: "globe")
-                        .font(.system(size: 13))
-                        .foregroundStyle(ChakaTheme.faint)
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        Text(node.displayTitle)
-                            .font(ChakaFont.bodyStrong)
-                            .foregroundStyle(isSelected ? ChakaTheme.porcelain : ChakaTheme.porcelain.opacity(0.9))
-                            .lineLimit(1)
-                        if node.isEncrypted {
-                            Image(systemName: "lock.shield")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ChakaTheme.cobaltBright)
-                        }
-                        if let tag, !tag.isEmpty {
-                            Text(tag)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(ChakaTheme.muted)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(RoundedRectangle(cornerRadius: 4).fill(ChakaTheme.surfaceHover))
-                        }
-                    }
-                    let sub = node.cleanSubtitle
-                    if !sub.isEmpty {
-                        Text(sub)
-                            .font(ChakaFont.caption)
-                            .foregroundStyle(ChakaTheme.faint)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if let d = delayMs, d != 0 {
-                    Text(d < 0 ? l10n.text(.timeout) : "\(d)ms")
-                        .font(ChakaFont.captionStrong.monospacedDigit())
-                        .foregroundStyle(ChakaTheme.latencyColor(ms: d))
-                }
-
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(ChakaTheme.cobaltBright)
-                }
+    @ViewBuilder
+    private var linesRows: some View {
+        let groups = store.state?.groups ?? []
+        if groups.isEmpty {
+            VStack(spacing: 4) {
+                Text(l10n.text(.noLinesAvailable))
+                    .font(ChakaFont.bodyStrong)
+                    .foregroundStyle(ChakaTheme.muted)
+                Text(l10n.text(.refreshToSyncLines))
+                    .font(ChakaFont.caption)
+                    .foregroundStyle(ChakaTheme.faint)
             }
-            .padding(.trailing, 12)
-            .padding(.vertical, 10)
-            .background(isSelected ? ChakaTheme.cobaltSoft : .clear)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button(l10n.text(.copyLineName)) {
-                IOSPlatform.copyToClipboard(node.name)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+            .background(RoundedRectangle(cornerRadius: ChakaTheme.radiusCard).fill(ChakaTheme.surface))
+            .overlay(RoundedRectangle(cornerRadius: ChakaTheme.radiusCard).strokeBorder(ChakaTheme.hairline, lineWidth: 1))
+        } else {
+            ForEach(groups) { group in
+                Text(l10n.groupLabel(id: group.id, fallback: group.label))
+                    .font(ChakaFont.captionStrong)
+                    .foregroundStyle(ChakaTheme.faint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+                    .background(ChakaTheme.surface)
+                    .clipShape(RoundedCornerShape(radius: ChakaTheme.radiusCard, corners: [.topLeft, .topRight]))
+                    .overlay(
+                        RoundedCornerShape(radius: ChakaTheme.radiusCard, corners: [.topLeft, .topRight])
+                            .stroke(ChakaTheme.hairline, lineWidth: 1)
+                    )
+
+                ForEach(Array(group.nodes.enumerated()), id: \.element.id) { idx, node in
+                    NodeRowView(
+                        node: node,
+                        isSelected: node.name == store.state?.selectedNode,
+                        delayMs: store.delays[node.name] ?? node.delayMs,
+                        tag: l10n.compactTag(node.compactTag),
+                        timeoutLabel: l10n.text(.timeout),
+                        copyLabel: l10n.text(.copyLineName),
+                        showSeparator: idx > 0,
+                        isLast: idx == group.nodes.count - 1,
+                        onTap: { store.selectNode(node.name) }
+                    )
+                    .equatable()
+                }
             }
         }
     }
@@ -535,5 +475,123 @@ struct DashboardView: View {
         if delta < 3600 { return "\(delta / 60)m" }
         if delta < 86400 { return "\(delta / 3600)h" }
         return "\(delta / 86400)d"
+    }
+}
+
+/// One node row. Equatable so a store-wide @Published change (poll, quota,
+/// delays) does not rebuild rows whose inputs did not change.
+private struct NodeRowView: View, Equatable {
+    let node: NodeItem
+    let isSelected: Bool
+    let delayMs: Int?
+    let tag: String?
+    let timeoutLabel: String
+    let copyLabel: String
+    let showSeparator: Bool
+    let isLast: Bool
+    let onTap: () -> Void
+
+    static func == (lhs: NodeRowView, rhs: NodeRowView) -> Bool {
+        lhs.node == rhs.node
+            && lhs.isSelected == rhs.isSelected
+            && lhs.delayMs == rhs.delayMs
+            && lhs.tag == rhs.tag
+            && lhs.timeoutLabel == rhs.timeoutLabel
+            && lhs.copyLabel == rhs.copyLabel
+            && lhs.showSeparator == rhs.showSeparator
+            && lhs.isLast == rhs.isLast
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 0) {
+                if showSeparator {
+                    Rectangle()
+                        .fill(ChakaTheme.hairline)
+                        .frame(height: 1)
+                        .padding(.horizontal, 12)
+                }
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(isSelected ? ChakaTheme.cobaltBright : .clear)
+                        .frame(width: 3, height: 22)
+
+                    if !node.flagEmoji.isEmpty {
+                        Text(node.flagEmoji).font(.system(size: 15))
+                    } else {
+                        Image(systemName: "globe")
+                            .font(.system(size: 13))
+                            .foregroundStyle(ChakaTheme.faint)
+                    }
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(node.displayTitle)
+                                .font(ChakaFont.bodyStrong)
+                                .foregroundStyle(isSelected ? ChakaTheme.porcelain : ChakaTheme.porcelain.opacity(0.9))
+                                .lineLimit(1)
+                            if node.isEncrypted {
+                                Image(systemName: "lock.shield")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(ChakaTheme.cobaltBright)
+                            }
+                            if let tag, !tag.isEmpty {
+                                Text(tag)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(ChakaTheme.muted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(RoundedRectangle(cornerRadius: 4).fill(ChakaTheme.surfaceHover))
+                            }
+                        }
+                        let sub = node.cleanSubtitle
+                        if !sub.isEmpty {
+                            Text(sub)
+                                .font(ChakaFont.caption)
+                                .foregroundStyle(ChakaTheme.faint)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let d = delayMs, d != 0 {
+                        Text(d < 0 ? timeoutLabel : "\(d)ms")
+                            .font(ChakaFont.captionStrong.monospacedDigit())
+                            .foregroundStyle(ChakaTheme.latencyColor(ms: d))
+                    }
+
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(ChakaTheme.cobaltBright)
+                    }
+                }
+                .padding(.trailing, 12)
+                .padding(.vertical, 10)
+            }
+            .background(isSelected ? ChakaTheme.cobaltSoft : ChakaTheme.surface)
+        }
+        .buttonStyle(.plain)
+        .background(ChakaTheme.surface)
+        .clipShape(RoundedCornerShape(radius: isLast ? ChakaTheme.radiusCard : 0, corners: [.bottomLeft, .bottomRight]))
+        .padding(.bottom, isLast ? ChakaTheme.sectionGap : 0)
+        .contextMenu {
+            Button(copyLabel) {
+                IOSPlatform.copyToClipboard(node.name)
+            }
+        }
+    }
+}
+
+private struct RoundedCornerShape: Shape {
+    var radius: CGFloat
+    var corners: UIRectCorner
+
+    func path(in rect: CGRect) -> Path {
+        Path(UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: corners,
+            cornerRadii: CGSize(width: radius, height: radius)
+        ).cgPath)
     }
 }

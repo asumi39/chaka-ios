@@ -28,8 +28,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CHAKA_VERSION: "0.1.4"
-  CHAKA_BUILD_NUMBER: "5"
+  CHAKA_VERSION: "0.1.5"
+  CHAKA_BUILD_NUMBER: "6"
 
 jobs:
   build:

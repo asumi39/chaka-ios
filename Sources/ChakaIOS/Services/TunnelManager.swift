@@ -331,8 +331,10 @@ final class TunnelManager: @unchecked Sendable {
             { _, ptr, _, _, _ in
                 guard let ptr else { return }
                 let mgr = Unmanaged<TunnelManager>.fromOpaque(ptr).takeUnretainedValue()
-                if let snap = mgr.cachedSnapshot(),
-                   let data = try? JSONEncoder().encode(snap),
+                // Forward raw snapshot bytes; decoding happens once, off-main,
+                // in AppStore. (Previously: file decode + re-encode here, then
+                // a second decode on the main thread.)
+                if let data = TunnelIPC.loadCachedSnapshotData(in: mgr.dataDirectory),
                    let raw = String(data: data, encoding: .utf8) {
                     mgr.onSnapshotPush?(raw)
                 }

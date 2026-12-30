@@ -110,7 +110,16 @@ public final class CoreClient: @unchecked Sendable {
 
     public func decodeSnapshot(_ rawJSON: String) -> StateSnapshot? {
         guard let data = rawJSON.data(using: .utf8) else { return nil }
-        return try? decoder.decode(StateSnapshot.self, from: data)
+        return try? JSONDecoder().decode(StateSnapshot.self, from: data)
+    }
+
+    /// Decode a pushed snapshot off the caller's executor (AppStore is @MainActor;
+    /// a full node list must not decode on the main thread).
+    public func decodeSnapshotOffMain(_ rawJSON: String) async -> StateSnapshot? {
+        await Task.detached(priority: .userInitiated) {
+            guard let data = rawJSON.data(using: .utf8) else { return nil }
+            return try? JSONDecoder().decode(StateSnapshot.self, from: data)
+        }.value
     }
 
     private func invoke<P: Encodable, R: Decodable>(method: String, params: P) async throws -> R {
@@ -123,7 +132,11 @@ public final class CoreClient: @unchecked Sendable {
         guard let respData = respString.data(using: .utf8) else {
             throw RPCError(code: "decode_error", message: "Invalid UTF-8 RPC response for \(method)")
         }
-        let response = try decoder.decode(RPCResponse<R>.self, from: respData)
+        // Callers are often @MainActor (AppStore); decode the full snapshot
+        // (all node groups) off the main thread.
+        let response = try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(RPCResponse<R>.self, from: respData)
+        }.value
         if let err = response.error {
             throw err
         }

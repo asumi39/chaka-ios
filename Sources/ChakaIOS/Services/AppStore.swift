@@ -40,6 +40,7 @@ final class AppStore: ObservableObject {
     private var userRequestedDisconnect = false
     private var retryHandler: (() async -> Void)?
     private var isInitialized = false
+    private var isSceneActive = true
 
     init(
         tunnelManager: TunnelManager = TunnelManager(),
@@ -104,9 +105,9 @@ final class AppStore: ObservableObject {
             }
         }
         tunnelManager.onSnapshotPush = { [weak self] rawJSON in
-            Task { @MainActor [weak self] in
-                guard let self, let snap = self.client.decodeSnapshot(rawJSON) else { return }
-                self.applySnapshotIfChanged(snap)
+            Task { [weak self] in
+                guard let self, let snap = await self.client.decodeSnapshotOffMain(rawJSON) else { return }
+                await MainActor.run { self.applySnapshotIfChanged(snap) }
             }
         }
     }
@@ -126,7 +127,7 @@ final class AppStore: ObservableObject {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             return v
         }
-        return "0.1.4"
+        return "0.1.5"
     }
     var updateInfo: UpdateInfo? { state?.update }
     var hasUpdateAttention: Bool {
@@ -184,6 +185,13 @@ final class AppStore: ObservableObject {
             do {
                 _ = await tunnelManager.loadManager()
                 vpnStatus = tunnelManager.currentStatus
+                // Cold start: render the cached snapshot immediately instead
+                // of holding the bootstrap screen while the offline Go core
+                // initializes and parses config. Fresh state replaces it below.
+                if state == nil, let cached = tunnelManager.cachedSnapshot() {
+                    state = cached
+                    phase = .ready
+                }
                 let ver = try await client.getVersion()
                 let snap = try await client.fetchState()
                 if snap.account.bound {
@@ -198,7 +206,13 @@ final class AppStore: ObservableObject {
                 startPolling()
                 maybeClaimAnnouncement()
                 if snap.update?.autoCheck != false {
-                    checkForUpdates(force: false)
+                    // Defer the update check so its network + redraw does not
+                    // compete with first-frame rendering on cold start.
+                    Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        guard let self, self.isSceneActive else { return }
+                        self.checkForUpdates(force: false)
+                    }
                 }
             } catch {
                 isBootstrapping = false
@@ -531,13 +545,26 @@ final class AppStore: ObservableObject {
         maybeClaimAnnouncement()
     }
 
+    func setSceneActive(_ active: Bool) {
+        isSceneActive = active
+        if active && isInitialized {
+            startPolling()
+        } else if !active {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
     private func startPolling() {
         pollTask?.cancel()
+        guard isSceneActive else { return }
         pollTask = Task {
             while !Task.isCancelled {
-                let ns: UInt64 = hasPendingTailnetAuth ? 1_500_000_000 : 5_000_000_000
+                // Push notifications cover real mutations; polling is only a
+                // fallback, so 10s is plenty outside tailnet-auth waiting.
+                let ns: UInt64 = hasPendingTailnetAuth ? 1_500_000_000 : 10_000_000_000
                 try? await Task.sleep(nanoseconds: ns)
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled, isSceneActive else { break }
                 if vpnStatus == .connecting || vpnStatus == .disconnecting {
                     continue
                 }

@@ -221,6 +221,15 @@ public enum TunnelIPC {
         }
     }
 
+    public static func loadCachedSnapshotData(
+        in dataDirectory: URL,
+        fileManager: FileManager = .default
+    ) -> Data? {
+        let target = dataDirectory.appendingPathComponent(snapshotFileName)
+        guard fileManager.fileExists(atPath: target.path) else { return nil }
+        return try? Data(contentsOf: target)
+    }
+
     public static func loadCachedSnapshot(
         in dataDirectory: URL,
         fileManager: FileManager = .default

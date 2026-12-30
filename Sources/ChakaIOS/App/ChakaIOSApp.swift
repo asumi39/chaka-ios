@@ -50,6 +50,7 @@ struct ChakaIOSApp: App {
                 store.handleOpenURL(url)
             }
             .onChange(of: scenePhase) { newPhase in
+                store.setSceneActive(newPhase == .active)
                 if newPhase == .active {
                     Task { await store.refreshStateFromCore() }
                 }
