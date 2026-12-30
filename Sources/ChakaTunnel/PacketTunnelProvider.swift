@@ -44,50 +44,80 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let dataDir = dataDirectory
         logger.info("Starting Chaka tunnel (container: \(dataDir.path, privacy: .public))")
 
-        let settings = buildNetworkSettings()
-        setTunnelNetworkSettings(settings) { [weak self] settingsError in
+        rpcQueue.async { [weak self] in
             guard let self else {
-                completionHandler(settingsError)
+                completionHandler(nil)
                 return
             }
-            if let settingsError {
-                self.logger.error("Failed to apply tunnel network settings: \(settingsError.localizedDescription, privacy: .public)")
-                completionHandler(settingsError)
+            TunnelIPC.saveTunnelError(nil, in: dataDir)
+            TunnelIPC.saveStartupStage("init_core", in: dataDir)
+
+            let baseYAMLURL = dataDir.appendingPathComponent("base.yaml")
+            guard FileManager.default.fileExists(atPath: baseYAMLURL.path) else {
+                let err = self.makeError(
+                    code: 1000,
+                    message: "No subscription config cached; sign in from the Chaka app first."
+                )
+                self.recordStartupFailure(err.localizedDescription, in: dataDir)
+                completionHandler(err)
                 return
             }
 
-            self.rpcQueue.async {
-                do {
-                    try ChakaCoreRuntime.initialize(
-                        dataDir: dataDir.path,
-                        memoryLimitMB: ChakaCoreRuntime.defaultIOSMemoryLimitMB
-                    )
-                    ChakaCoreRuntime.setStateCallback { [weak self] rawJSON in
-                        self?.persistAndNotify(rawJSON: rawJSON)
-                    }
+            do {
+                try ChakaCoreRuntime.initialize(
+                    dataDir: dataDir.path,
+                    memoryLimitMB: ChakaCoreRuntime.defaultIOSMemoryLimitMB
+                )
+                ChakaCoreRuntime.setStateCallback { [weak self] rawJSON in
+                    self?.persistAndNotify(rawJSON: rawJSON)
+                }
+            } catch {
+                self.recordStartupFailure(error.localizedDescription, in: dataDir)
+                ChakaCoreRuntime.shutdown()
+                completionHandler(error)
+                return
+            }
 
-                    guard let rawFD = self.discoverUtunFileDescriptor() else {
-                        throw self.makeError(code: 1001, message: "Could not locate utun file descriptor for Packet Tunnel.")
-                    }
-                    let dupedFD = dup(rawFD)
-                    guard dupedFD >= 0 else {
-                        throw self.makeError(code: 1002, message: "dup(\(rawFD)) failed with errno \(errno).")
-                    }
-
-                    do {
-                        try ChakaCoreRuntime.start(tunFd: Int64(dupedFD))
-                    } catch {
-                        close(dupedFD)
-                        throw error
-                    }
-
-                    self.isTunnelRunning = true
-                    self.startPathMonitor()
-                    completionHandler(nil)
-                } catch {
-                    self.logger.error("ChakaCore startup failed: \(error.localizedDescription, privacy: .public)")
+            TunnelIPC.saveStartupStage("apply_network_settings", in: dataDir)
+            let settings = self.buildNetworkSettings()
+            self.setTunnelNetworkSettings(settings) { [weak self] settingsError in
+                guard let self else {
+                    completionHandler(settingsError)
+                    return
+                }
+                if let settingsError {
+                    self.logger.error("Failed to apply tunnel network settings: \(settingsError.localizedDescription, privacy: .public)")
+                    self.recordStartupFailure(settingsError.localizedDescription, in: dataDir)
                     ChakaCoreRuntime.shutdown()
-                    completionHandler(error)
+                    completionHandler(settingsError)
+                    return
+                }
+
+                self.rpcQueue.async {
+                    do {
+                        TunnelIPC.saveStartupStage("discover_utun_fd", in: dataDir)
+                        guard let rawFD = self.discoverUtunFileDescriptor() else {
+                            throw self.makeError(code: 1001, message: "Could not locate utun file descriptor for Packet Tunnel.")
+                        }
+                        let dupedFD = dup(rawFD)
+                        guard dupedFD >= 0 else {
+                            throw self.makeError(code: 1002, message: "dup(\(rawFD)) failed with errno \(errno).")
+                        }
+
+                        TunnelIPC.saveStartupStage("start_core", in: dataDir)
+                        try ChakaCoreRuntime.start(tunFd: Int64(dupedFD))
+
+                        TunnelIPC.saveTunnelError(nil, in: dataDir)
+                        TunnelIPC.saveStartupStage("connected", in: dataDir)
+                        self.isTunnelRunning = true
+                        self.startPathMonitor()
+                        completionHandler(nil)
+                    } catch {
+                        self.logger.error("ChakaCore startup failed: \(error.localizedDescription, privacy: .public)")
+                        self.recordStartupFailure(error.localizedDescription, in: dataDir)
+                        ChakaCoreRuntime.shutdown()
+                        completionHandler(error)
+                    }
                 }
             }
         }
@@ -140,7 +170,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func buildNetworkSettings() -> NEPacketTunnelNetworkSettings {
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: TunnelIPC.tunDNSServer)
+        // Use a dedicated non-DNS remote address because iOS excludes tunnelRemoteAddress
+        // from the tunnel routes; matching tunDNSServer would bypass mihomo DNS hijacking.
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: TunnelIPC.tunRemoteAddress)
         settings.mtu = NSNumber(value: TunnelIPC.tunMTU)
 
         let ipv4 = NEIPv4Settings(
@@ -168,32 +200,52 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func discoverUtunFileDescriptor() -> Int32? {
-        if let fdNum = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? NSNumber {
-            let fd = fdNum.int32Value
-            if fd >= 0 && isUtunDescriptor(fd) {
-                return fd
-            }
+        var rl = rlimit()
+        var maxFD: Int32 = 1024
+        if getrlimit(RLIMIT_NOFILE, &rl) == 0, rl.rlim_cur > 0 {
+            let clamped = min(max(Int(rl.rlim_cur), 1024), 4096)
+            maxFD = Int32(clamped)
         }
         var buf = [CChar](repeating: 0, count: Int(IFNAMSIZ) + 16)
-        for fd: Int32 in 0..<1024 {
+        var found: Int32?
+        for fd: Int32 in 0..<maxFD {
             var len = socklen_t(buf.count)
+            buf[0] = 0
             let rc = getsockopt(fd, 2 /* SYSPROTO_CONTROL */, 2 /* UTUN_OPT_IFNAME */, &buf, &len)
             if rc == 0 {
                 let name = String(cString: buf)
                 if name.hasPrefix("utun") {
-                    return fd
+                    found = fd
                 }
             }
         }
-        return nil
+        return found
     }
 
-    private func isUtunDescriptor(_ fd: Int32) -> Bool {
-        var buf = [CChar](repeating: 0, count: Int(IFNAMSIZ) + 16)
-        var len = socklen_t(buf.count)
-        let rc = getsockopt(fd, 2 /* SYSPROTO_CONTROL */, 2 /* UTUN_OPT_IFNAME */, &buf, &len)
-        guard rc == 0 else { return false }
-        return String(cString: buf).hasPrefix("utun")
+    private func recordStartupFailure(_ message: String, in dataDir: URL) {
+        TunnelIPC.saveTunnelError(message, in: dataDir)
+        if let cached = TunnelIPC.loadCachedSnapshot(in: dataDir) {
+            let failed = StateSnapshot(
+                connected: false,
+                trayState: .off,
+                mode: cached.mode,
+                tunnelMode: cached.tunnelMode,
+                tunPrivileged: cached.tunPrivileged,
+                selectedNode: cached.selectedNode,
+                account: cached.account,
+                groups: cached.groups,
+                tailnets: cached.tailnets,
+                activeTailnetId: cached.activeTailnetId,
+                systemTailscaleAvailable: cached.systemTailscaleAvailable,
+                update: cached.update,
+                announcement: cached.announcement,
+                helper: cached.helper,
+                lastError: message,
+                updatedAtUnix: Int64(Date().timeIntervalSince1970)
+            )
+            TunnelIPC.saveCachedSnapshot(failed, in: dataDir)
+        }
+        postStateChangedNotification()
     }
 
     private func startPathMonitor() {

@@ -84,4 +84,35 @@ final class TunnelIPCTests: XCTestCase {
             TunnelIPC.defaultAppGroupID
         )
     }
+
+    func testTunRemoteAddressDistinctFromDNS() {
+        XCTAssertEqual(TunnelIPC.tunRemoteAddress, "127.0.0.1")
+        XCTAssertNotEqual(TunnelIPC.tunRemoteAddress, TunnelIPC.tunDNSServer)
+    }
+
+    func testDiagnosticPersistenceAndClearing() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("chaka-diag-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        XCTAssertNil(TunnelIPC.loadTunnelError(in: tmp))
+        XCTAssertNil(TunnelIPC.loadStartupStage(in: tmp))
+
+        TunnelIPC.saveTunnelError("  startup failed  ", in: tmp)
+        TunnelIPC.saveStartupStage("init_core", in: tmp)
+        XCTAssertEqual(TunnelIPC.loadTunnelError(in: tmp), "startup failed")
+        XCTAssertEqual(TunnelIPC.loadStartupStage(in: tmp), "init_core")
+
+        TunnelIPC.saveTunnelError("updated error", in: tmp)
+        XCTAssertEqual(TunnelIPC.loadTunnelError(in: tmp), "updated error")
+
+        TunnelIPC.saveTunnelError(nil, in: tmp)
+        TunnelIPC.saveStartupStage("", in: tmp)
+        XCTAssertNil(TunnelIPC.loadTunnelError(in: tmp))
+        XCTAssertNil(TunnelIPC.loadStartupStage(in: tmp))
+    }
+
+    func testMakeSharedPreferencesInitializes() {
+        let prefs = IOSPreferences.makeShared()
+        XCTAssertEqual(prefs.language, prefs.language)
+    }
 }

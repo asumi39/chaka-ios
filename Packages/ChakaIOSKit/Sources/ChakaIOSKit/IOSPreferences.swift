@@ -15,7 +15,7 @@ public final class IOSPreferences {
         self.defaults = defaults
     }
 
-    public static func makeShared(appGroupID: String = TunnelIPC.defaultAppGroupID) -> IOSPreferences {
+    public static func makeShared(appGroupID: String = TunnelIPC.resolveAppGroupID()) -> IOSPreferences {
         let suite = UserDefaults(suiteName: appGroupID) ?? .standard
         return IOSPreferences(defaults: suite)
     }

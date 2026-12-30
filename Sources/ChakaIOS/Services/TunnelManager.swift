@@ -7,6 +7,7 @@ enum TunnelManagerError: LocalizedError {
     case simulatorUnsupported
     case managerUnavailable
     case tunnelNotConnected
+    case tunnelTransitioning
     case emptyResponse
 
     var errorDescription: String? {
@@ -17,6 +18,8 @@ enum TunnelManagerError: LocalizedError {
             return "VPN configuration is unavailable."
         case .tunnelNotConnected:
             return "VPN tunnel is not connected."
+        case .tunnelTransitioning:
+            return "VPN tunnel is changing state."
         case .emptyResponse:
             return "VPN extension returned an empty response."
         }
@@ -92,7 +95,7 @@ final class TunnelManager: @unchecked Sendable {
         #endif
     }
 
-    func ensureManager(connectOnDemand: Bool, hasBoundAccount: Bool) async throws -> NETunnelProviderManager {
+    func ensureManager(enableOnDemand: Bool) async throws -> NETunnelProviderManager {
         #if targetEnvironment(simulator)
         throw TunnelManagerError.simulatorUnsupported
         #else
@@ -111,9 +114,8 @@ final class TunnelManager: @unchecked Sendable {
         target.localizedDescription = "Chaka"
         target.isEnabled = true
 
-        let shouldDemand = connectOnDemand && hasBoundAccount
-        target.isOnDemandEnabled = shouldDemand
-        if shouldDemand {
+        target.isOnDemandEnabled = enableOnDemand
+        if enableOnDemand {
             let rule = NEOnDemandRuleConnect()
             rule.interfaceTypeMatch = .any
             target.onDemandRules = [rule]
@@ -133,7 +135,9 @@ final class TunnelManager: @unchecked Sendable {
     func syncOnDemandPreference(enabled: Bool, hasBoundAccount: Bool) async {
         #if !targetEnvironment(simulator)
         guard let existing = await loadManager() else { return }
-        let shouldDemand = enabled && hasBoundAccount
+        // Only arm On-Demand after the tunnel is actually connected so failed startups
+        // or signed-out states cannot spin in an infinite iOS reconnect loop.
+        let shouldDemand = enabled && hasBoundAccount && existing.connection.status == .connected
         if existing.isOnDemandEnabled == shouldDemand { return }
         existing.isOnDemandEnabled = shouldDemand
         if shouldDemand {
@@ -147,14 +151,19 @@ final class TunnelManager: @unchecked Sendable {
         #endif
     }
 
-    func startTunnel(connectOnDemand: Bool, hasBoundAccount: Bool) async throws {
+    func startTunnel(hasBoundAccount: Bool) async throws {
         #if targetEnvironment(simulator)
         throw TunnelManagerError.simulatorUnsupported
         #else
+        // Warm referenced rule-provider assets while the Host App still has direct network and RAM.
+        await prefetchAssetsIfNeeded()
+
         // Release offline host-app core ownership before launching the isolated extension.
         shutdownOfflineCore()
 
-        let mgr = try await ensureManager(connectOnDemand: connectOnDemand, hasBoundAccount: hasBoundAccount)
+        let mgr = try await ensureManager(enableOnDemand: false)
+        TunnelIPC.saveTunnelError(nil, in: dataDirectory)
+        TunnelIPC.saveStartupStage("launching_extension", in: dataDirectory)
         try mgr.connection.startVPNTunnel()
         #endif
     }
@@ -162,8 +171,54 @@ final class TunnelManager: @unchecked Sendable {
     func stopTunnel() async {
         #if !targetEnvironment(simulator)
         guard let mgr = await loadManager() else { return }
+        // Disable On-Demand before stopping, otherwise iOS immediately reconnects.
+        if mgr.isOnDemandEnabled || mgr.onDemandRules?.isEmpty == false {
+            mgr.isOnDemandEnabled = false
+            mgr.onDemandRules = nil
+            try? await savePreferences(mgr)
+        }
         mgr.connection.stopVPNTunnel()
         #endif
+    }
+
+    func prefetchAssetsIfNeeded() async {
+        let shouldPrefetch = stateQueue.sync { offlineCoreActive }
+        guard shouldPrefetch else { return }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                ChakaCoreRuntime.prefetchAssets(timeoutSeconds: 8)
+                continuation.resume()
+            }
+        }
+    }
+
+    func loadStartupDiagnostics() async -> String? {
+        if let fileErr = TunnelIPC.loadTunnelError(in: dataDirectory), !fileErr.isEmpty {
+            return fileErr
+        }
+        if let conn = stateQueue.sync(execute: { manager?.connection }) {
+            let lastDisconnect: Error? = await withCheckedContinuation { continuation in
+                conn.fetchLastDisconnectError { error in
+                    continuation.resume(returning: error)
+                }
+            }
+            if let nsErr = lastDisconnect as NSError? {
+                let isBenignDisconnect = nsErr.domain == NEVPNConnectionErrorDomain && nsErr.code == 1
+                let desc = nsErr.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !isBenignDisconnect && !desc.isEmpty {
+                    return desc
+                }
+            }
+        }
+        if let stage = TunnelIPC.loadStartupStage(in: dataDirectory), !stage.isEmpty, stage != "connected" {
+            return "VPN extension stopped during \(stage) (possible memory or permission limit)."
+        }
+        return nil
+    }
+
+    func clearStartupDiagnostics() {
+        TunnelIPC.saveTunnelError(nil, in: dataDirectory)
+        TunnelIPC.saveStartupStage("connected", in: dataDirectory)
     }
 
     func sendProviderRPC(_ requestJSON: String) async throws -> String {
@@ -297,8 +352,12 @@ final class HybridIOSCoreTransport: CoreRPCTransport, @unchecked Sendable {
     }
 
     func call(_ requestJSON: String) async throws -> String {
-        if tunnelManager.currentStatus == .connected || tunnelManager.currentStatus == .reasserting {
+        let status = tunnelManager.currentStatus
+        if status == .connected || status == .reasserting {
             return try await tunnelManager.sendProviderRPC(requestJSON)
+        }
+        if status == .connecting || status == .disconnecting {
+            throw TunnelManagerError.tunnelTransitioning
         }
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {

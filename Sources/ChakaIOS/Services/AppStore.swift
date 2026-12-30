@@ -34,6 +34,9 @@ final class AppStore: ObservableObject {
     private let client: CoreClient
     private let prefs: IOSPreferences
     private var pollTask: Task<Void, Never>?
+    private var connectWatchdogTask: Task<Void, Never>?
+    private var wasConnecting = false
+    private var userRequestedDisconnect = false
     private var retryHandler: (() async -> Void)?
     private var isInitialized = false
 
@@ -55,8 +58,38 @@ final class AppStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.vpnStatus = status
-                if status == .connected || status == .disconnected {
+                switch status {
+                case .connecting:
+                    self.wasConnecting = true
+                    self.userRequestedDisconnect = false
+                    self.startConnectWatchdog()
+                case .connected:
+                    self.connectWatchdogTask?.cancel()
+                    self.connectWatchdogTask = nil
+                    self.wasConnecting = false
+                    self.userRequestedDisconnect = false
+                    self.errorMessage = nil
+                    self.tunnelManager.clearStartupDiagnostics()
+                    if self.connectOnDemand && self.isBound {
+                        await self.tunnelManager.syncOnDemandPreference(enabled: true, hasBoundAccount: true)
+                    }
                     await self.refreshStateFromCore()
+                case .disconnected:
+                    self.connectWatchdogTask?.cancel()
+                    self.connectWatchdogTask = nil
+                    let shouldDiagnose = self.wasConnecting && !self.userRequestedDisconnect
+                    self.wasConnecting = false
+                    self.userRequestedDisconnect = false
+                    if shouldDiagnose,
+                       let diag = await self.tunnelManager.loadStartupDiagnostics(),
+                       !diag.isEmpty {
+                        self.errorMessage = diag
+                        self.retryHandler = { [weak self] in self?.connectVPN() }
+                        IOSPlatform.notificationHaptic(.error)
+                    }
+                    await self.refreshStateFromCore()
+                default:
+                    break
                 }
             }
         }
@@ -83,7 +116,7 @@ final class AppStore: ObservableObject {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             return v
         }
-        return "0.1.1"
+        return "0.1.2"
     }
     var updateInfo: UpdateInfo? { state?.update }
     var hasUpdateAttention: Bool {
@@ -168,7 +201,7 @@ final class AppStore: ObservableObject {
     }
 
     func refreshStateFromCore() async {
-        guard isInitialized else { return }
+        guard isInitialized, vpnStatus != .connecting, vpnStatus != .disconnecting else { return }
         if let snap = try? await client.fetchState() {
             applySnapshotIfChanged(snap)
         }
@@ -245,6 +278,11 @@ final class AppStore: ObservableObject {
             await self.tunnelManager.syncOnDemandPreference(enabled: self.connectOnDemand, hasBoundAccount: snap.account.bound)
             IOSPlatform.notificationHaptic(.success)
             self.maybeClaimAnnouncement()
+            if snap.account.bound {
+                Task { [weak self] in
+                    await self?.tunnelManager.prefetchAssetsIfNeeded()
+                }
+            }
         }
     }
 
@@ -259,6 +297,9 @@ final class AppStore: ObservableObject {
     func signOut() {
         runAction {
             if self.isConnected || self.isConnecting {
+                self.userRequestedDisconnect = true
+                self.connectWatchdogTask?.cancel()
+                self.connectWatchdogTask = nil
                 await self.tunnelManager.stopTunnel()
             }
             let snap = try await self.client.unbindAccount()
@@ -285,18 +326,25 @@ final class AppStore: ObservableObject {
         IOSPlatform.notificationHaptic(.warning)
         return
         #else
+        userRequestedDisconnect = false
+        wasConnecting = true
         runAction(retry: { [weak self] in self?.connectVPN() }) {
-            try await self.tunnelManager.startTunnel(
-                connectOnDemand: self.connectOnDemand,
-                hasBoundAccount: self.isBound
-            )
-            IOSPlatform.notificationHaptic(.success)
+            do {
+                try await self.tunnelManager.startTunnel(hasBoundAccount: self.isBound)
+                IOSPlatform.notificationHaptic(.success)
+            } catch {
+                self.wasConnecting = false
+                throw error
+            }
         }
         #endif
     }
 
     func disconnectVPN() {
         errorMessage = nil
+        userRequestedDisconnect = true
+        connectWatchdogTask?.cancel()
+        connectWatchdogTask = nil
         Task {
             await tunnelManager.stopTunnel()
             IOSPlatform.selectionHaptic()
@@ -480,10 +528,31 @@ final class AppStore: ObservableObject {
                 let ns: UInt64 = hasPendingTailnetAuth ? 1_500_000_000 : 5_000_000_000
                 try? await Task.sleep(nanoseconds: ns)
                 guard !Task.isCancelled else { break }
+                if vpnStatus == .connecting || vpnStatus == .disconnecting {
+                    continue
+                }
                 if let snap = try? await client.fetchState() {
                     applySnapshotIfChanged(snap)
                 }
             }
+        }
+    }
+
+    private func startConnectWatchdog() {
+        connectWatchdogTask?.cancel()
+        connectWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            guard !Task.isCancelled, let self, self.vpnStatus == .connecting else { return }
+            let diag = await self.tunnelManager.loadStartupDiagnostics()
+            self.userRequestedDisconnect = true
+            await self.tunnelManager.stopTunnel()
+            if let diag, !diag.isEmpty {
+                self.errorMessage = diag
+            } else {
+                self.errorMessage = "VPN connection timed out."
+            }
+            self.retryHandler = { [weak self] in self?.connectVPN() }
+            IOSPlatform.notificationHaptic(.error)
         }
     }
 

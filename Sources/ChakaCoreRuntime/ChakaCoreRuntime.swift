@@ -64,6 +64,11 @@ public enum ChakaCoreRuntime {
         MobileReconcileNetwork()
     }
 
+    public static func prefetchAssets(timeoutSeconds: Int64 = 8) {
+        var err: NSError?
+        MobilePrefetchAssets(timeoutSeconds, &err)
+    }
+
     public static func shutdown() {
         lock.lock()
         activeProxy = nil

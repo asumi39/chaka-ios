@@ -6,7 +6,7 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CORE_DIR="$(cd "${CHAKA_CORE_DIR:-$REPO_DIR/../chaka-core}" && pwd)"
 OUT_DIR="$REPO_DIR/Frameworks"
 OUT_XCF="$OUT_DIR/ChakaCore.xcframework"
-VERSION="${CHAKA_VERSION:-0.1.0}"
+VERSION="${CHAKA_VERSION:-0.1.2}"
 X_MOBILE_VER="v0.0.0-20250606033058-a2a15c67f36f"
 
 export GOTOOLCHAIN="${GOTOOLCHAIN:-local}"
@@ -32,13 +32,13 @@ fi
 mkdir -p "$OUT_DIR"
 rm -rf "$OUT_XCF"
 
-echo "==> Building ChakaCore.xcframework (with_gvisor, ios + iossimulator, iOS 16.0+)..."
+echo "==> Building ChakaCore.xcframework (with_gvisor,with_low_memory, ios + iossimulator, iOS 16.0+)..."
 (
   cd "$CORE_DIR"
   gomobile bind -v \
     -target=ios,iossimulator \
     -iosversion=16.0 \
-    -tags with_gvisor \
+    -tags with_gvisor,with_low_memory \
     -trimpath \
     -ldflags="-s -w" \
     -o "$OUT_XCF" \

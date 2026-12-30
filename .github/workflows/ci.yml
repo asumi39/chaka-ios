@@ -21,8 +21,8 @@ permissions:
   contents: read
 
 env:
-  CHAKA_VERSION: "0.1.1"
-  CHAKA_BUILD_NUMBER: "2"
+  CHAKA_VERSION: "0.1.2"
+  CHAKA_BUILD_NUMBER: "3"
 
 jobs:
   build:
@@ -218,9 +218,10 @@ jobs:
           | **iOS ARM64 (Unsigned Preview)** | `{ipa}` | `{sums[ipa]}` |
 
           ### Highlights
-          - **TestFlight & App Store compliance**: Added `PrivacyInfo.xcprivacy` across `Chaka`, `ChakaTunnel`, and `ChakaCoreRuntime`, declared `ITSAppUsesNonExemptEncryption = false`, and added Cloud-Managed TestFlight archive/upload workflow (`scripts/archive-and-export.sh`).
-          - **Dynamic Bundle ID & App Group wiring**: Derived Darwin notification names, logger subsystems, queue labels, and URL scheme metadata dynamically from configured bundle identifiers / App Groups.
-          - **Day-1 iOS Jetsam & isolation invariants**: `ChakaCore` runs strictly inside `ChakaTunnel.appex` when connected, enforces `MobileConfigureMobileMemory(28)` (`GOMEMLIMIT=28MiB`, `GOGC=10`), duplicates the kernel `utun` FD (`dup`), and embeds `ChakaCoreRuntime.framework` once in `Chaka.app/Frameworks/`.
+          - **Fixed iOS Packet Tunnel connection hang**: Separated `tunnelRemoteAddress` (`127.0.0.1`) from `NEDNSSettings.servers` (`172.19.0.2`) so iOS routes DNS queries through `utun` instead of bypassing the tunnel.
+          - **Safe POSIX `utun` discovery & ordered startup**: Removed private KVC lookup (`packetFlow.value(forKeyPath:)`) in favor of POSIX `getsockopt` scanning, and initializes `ChakaCore` before applying tunnel network settings.
+          - **Lower extension memory footprint**: Built `ChakaCore.xcframework` with `-tags with_gvisor,with_low_memory`, disabled `recvmsgx`/`sendmsgx` in mobile FD mode, pruned unused `rule-providers`, and added Host App rule-provider pre-warming before tunnel start.
+          - **Reliable disconnect & startup diagnostics**: Armed On-Demand only after a tunnel reaches `.connected`, disabled On-Demand before manual disconnect, stopped offline-core polling during `.connecting`/`.disconnecting`, and surfaced extension error/stage diagnostics with a 25s connect watchdog.
 
           ### Requirements & Signing Note
           - iOS 16.0 or later (`arm64`)
