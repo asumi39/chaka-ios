@@ -5,6 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSION="${CHAKA_VERSION:-0.1.1}"
 BUILD_NUMBER="${CHAKA_BUILD_NUMBER:-2}"
+BUNDLE_ID="${CHAKA_BUNDLE_ID:-xyz.asumi.chaka}"
+APP_GROUP="${CHAKA_APP_GROUP:-group.${BUNDLE_ID}}"
 DERIVED="$REPO_DIR/build/DerivedData"
 DIST_DIR="$REPO_DIR/dist"
 IPA_NAME="Chaka-${VERSION}-ios-arm64-unsigned.ipa"
@@ -35,6 +37,8 @@ xcodebuild \
   CODE_SIGN_IDENTITY="" \
   MARKETING_VERSION="$VERSION" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+  CHAKA_BUNDLE_ID="$BUNDLE_ID" \
+  CHAKA_APP_GROUP="$APP_GROUP" \
   build
 
 APP_PATH="$DERIVED/Build/Products/Release-iphoneos/Chaka.app"

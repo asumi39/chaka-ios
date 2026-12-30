@@ -247,9 +247,9 @@ done
 cp -f "$EXPORTED_IPA" "$DIST_DIR/$IPA_NAME"
 (
   cd "$DIST_DIR"
-  shasum -a 256 "$IPA_NAME" > SHA256SUMS.txt
-  shasum -a 256 -c SHA256SUMS.txt
-  ls -lh "$IPA_NAME" SHA256SUMS.txt
+  shasum -a 256 "$IPA_NAME" > SHA256SUMS-signed.txt
+  shasum -a 256 -c SHA256SUMS-signed.txt
+  ls -lh "$IPA_NAME" SHA256SUMS-signed.txt
 )
 
 if [[ "$UPLOAD_TESTFLIGHT" -eq 1 ]]; then

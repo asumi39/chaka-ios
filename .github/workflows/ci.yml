@@ -92,6 +92,8 @@ jobs:
         env:
           CHAKA_VERSION: ${{ env.CHAKA_VERSION }}
           CHAKA_BUILD_NUMBER: ${{ env.CHAKA_BUILD_NUMBER }}
+          CHAKA_BUNDLE_ID: ${{ secrets.CHAKA_BUNDLE_ID || 'xyz.asumi.chaka' }}
+          CHAKA_APP_GROUP: ${{ secrets.CHAKA_APP_GROUP || 'group.xyz.asumi.chaka' }}
         run: ./scripts/package-unsigned-ipa.sh
 
       - name: Signed iOS archive and optional TestFlight upload
