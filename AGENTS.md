@@ -13,7 +13,7 @@
 | `asumi39/chaka-windows` | Public (MIT) | .NET 8 · WinUI 3 (`ARM64` + `x64`) · WebView2 · Inno Setup 6 | **Preview · `v0.1.1`** |
 | `asumi39/chaka-linux` | Public (MIT) | Rust · GTK4 / Libadwaita · systemd | Scaffold |
 | `asumi39/chaka-android` | Public (MIT) | Kotlin · Jetpack Compose · VpnService | **Preview · `v0.1.0`** |
-| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.3` (`main`)** |
+| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.4` (`main`)** |
 
 ## Shared Product Principles & Non-Negotiable Invariants
 
@@ -62,6 +62,6 @@ swift test --package-path Packages/ChakaIOSKit
 
 ## Current Status & Next Steps
 
-- **Current status**: `0.1.3` (build `4`) on `main` (paired with `chaka-core v0.1.5`) — fixes post-connect overheating/GC thrashing (`ConfigureMobileMemory(36)`, `GOGC=25`, `GOMAXPROCS<=2` on iOS), removes `127.0.0.0/8` from `NEIPv4Settings.excludedRoutes`, excludes multicast/broadcast/link-local routes + sets `excludeLocalNetworks = true`, stops throttling the Host App (`memoryLimitMB: 0`), disarms On-Demand on mid-session drops, and adds a 3-strike App Group crash-loop circuit breaker.
+- **Current status**: `0.1.4` (build `5`) on `main` (paired with `chaka-core v0.1.5`) — fixes post-connect overheating/GC thrashing (`ConfigureMobileMemory(36)`, `GOGC=25`, `GOMAXPROCS<=2` on iOS), removes `127.0.0.0/8` from `NEIPv4Settings.excludedRoutes`, excludes multicast/broadcast/link-local routes + sets `excludeLocalNetworks = true`, stops throttling the Host App (`memoryLimitMB: 0`), disarms On-Demand on mid-session drops, and adds a 3-strike App Group crash-loop circuit breaker.
 - **Next steps**:
-  - Verify `v0.1.3` TestFlight build on physical iPhone/iPad (idle/streaming thermals, peak RSS inside `ChakaTunnel.appex`, Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand).
+  - Verify `v0.1.4` TestFlight build on physical iPhone/iPad (idle/streaming thermals, peak RSS inside `ChakaTunnel.appex`, Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand).
