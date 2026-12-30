@@ -30,6 +30,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var pendingSnapshotJSON: String?
     private var lastPersistedSnapshotJSON: String?
     private var persistWorkItem: DispatchWorkItem?
+    private var metricsTimer: DispatchSourceTimer?
+    private var peakPhysFootprintBytes: Int64 = 0
 
     private var appGroupID: String {
         TunnelIPC.resolveAppGroupID(bundle: Bundle(for: Self.self))
@@ -129,6 +131,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         TunnelIPC.saveStartupStage("connected", in: dataDir)
                         self.isTunnelRunning = true
                         self.startPathMonitor()
+                        self.startMetricsSampler()
                         completionHandler(nil)
                     } catch {
                         self.logger.error("ChakaCore startup failed: \(error.localizedDescription, privacy: .public)")
@@ -145,6 +148,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         logger.info("Stopping Chaka tunnel (reason: \(reason.rawValue))")
         stopPathMonitor()
+        stopMetricsSampler()
         rpcQueue.async { [weak self] in
             self?.isTunnelRunning = false
             ChakaCoreRuntime.shutdown()
@@ -359,6 +363,72 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             nil,
             nil,
             true
+        )
+    }
+
+    // MARK: - Resource metrics sampler
+
+    /// Samples phys_footprint (the jetsam metric), process CPU time and Go
+    /// runtime counters every 5s into the App Group. If the extension is
+    /// jetsam-killed or the phone overheats with no error, the last sample
+    /// and the session peak survive for the host diagnostics page.
+    private func startMetricsSampler() {
+        stopMetricsSampler()
+        peakPhysFootprintBytes = 0
+        let timer = DispatchSource.makeTimerSource(queue: persistQueue)
+        timer.schedule(deadline: .now() + 2, repeating: 5)
+        timer.setEventHandler { [weak self] in
+            self?.sampleMetrics()
+        }
+        metricsTimer = timer
+        timer.resume()
+    }
+
+    private func stopMetricsSampler() {
+        metricsTimer?.cancel()
+        metricsTimer = nil
+    }
+
+    private func sampleMetrics() {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        let footprint = kr == KERN_SUCCESS ? Int64(info.phys_footprint) : 0
+        peakPhysFootprintBytes = max(peakPhysFootprintBytes, footprint)
+
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let cpu = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
+            + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+
+        var heapAlloc: Int64 = 0
+        var heapSys: Int64 = 0
+        var numGC: Int64 = 0
+        var goroutines: Int64 = 0
+        if let data = ChakaCoreRuntime.runtimeStatsJSON().data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            heapAlloc = (obj["heapAllocBytes"] as? NSNumber)?.int64Value ?? 0
+            heapSys = (obj["heapSysBytes"] as? NSNumber)?.int64Value ?? 0
+            numGC = (obj["numGC"] as? NSNumber)?.int64Value ?? 0
+            goroutines = (obj["goroutines"] as? NSNumber)?.int64Value ?? 0
+        }
+
+        TunnelIPC.saveTunnelMetrics(
+            TunnelMetrics(
+                updatedAtUnix: Int64(Date().timeIntervalSince1970),
+                physFootprintBytes: footprint,
+                peakPhysFootprintBytes: peakPhysFootprintBytes,
+                cpuSeconds: cpu,
+                goHeapAllocBytes: heapAlloc,
+                goHeapSysBytes: heapSys,
+                goNumGC: numGC,
+                goGoroutines: goroutines
+            ),
+            in: dataDirectory
         )
     }
 

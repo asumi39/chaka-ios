@@ -80,4 +80,8 @@ public enum ChakaCoreRuntime {
     public static func call(_ requestJSON: String) -> String {
         MobileCall(requestJSON)
     }
+
+    public static func runtimeStatsJSON() -> String {
+        MobileRuntimeStatsJSON()
+    }
 }

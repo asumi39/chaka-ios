@@ -145,7 +145,7 @@ final class AppStore: ObservableObject {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             return v
         }
-        return "0.1.5"
+        return "0.1.6"
     }
     var updateInfo: UpdateInfo? { state?.update }
     var hasUpdateAttention: Bool {

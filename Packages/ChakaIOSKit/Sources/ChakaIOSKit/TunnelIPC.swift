@@ -11,6 +11,7 @@ public enum TunnelIPC {
     public static let tunnelStageFileName = "tunnel-startup-stage.txt"
     public static let tunnelActiveSessionFileName = "tunnel-active-session.txt"
     public static let tunnelUncleanRestartsFileName = "tunnel-unclean-restarts.txt"
+    public static let tunnelMetricsFileName = "tunnel-metrics.json"
 
     public static func stateChangedNotificationName(for appGroupID: String) -> String {
         let trimmed = appGroupID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -240,6 +241,73 @@ public enum TunnelIPC {
             return nil
         }
         return try? JSONDecoder().decode(StateSnapshot.self, from: data)
+    }
+}
+
+/// One extension-process resource sample, written by the packet tunnel every
+/// few seconds into the App Group so the host app can show quantitative
+/// jetsam/heat evidence (phys_footprint peak, CPU time, Go heap/GC) even
+/// after the extension was killed without an error.
+public struct TunnelMetrics: Codable, Sendable, Equatable {
+    public var updatedAtUnix: Int64
+    public var physFootprintBytes: Int64
+    public var peakPhysFootprintBytes: Int64
+    public var cpuSeconds: Double
+    public var goHeapAllocBytes: Int64
+    public var goHeapSysBytes: Int64
+    public var goNumGC: Int64
+    public var goGoroutines: Int64
+
+    public init(
+        updatedAtUnix: Int64,
+        physFootprintBytes: Int64,
+        peakPhysFootprintBytes: Int64,
+        cpuSeconds: Double,
+        goHeapAllocBytes: Int64,
+        goHeapSysBytes: Int64,
+        goNumGC: Int64,
+        goGoroutines: Int64
+    ) {
+        self.updatedAtUnix = updatedAtUnix
+        self.physFootprintBytes = physFootprintBytes
+        self.peakPhysFootprintBytes = peakPhysFootprintBytes
+        self.cpuSeconds = cpuSeconds
+        self.goHeapAllocBytes = goHeapAllocBytes
+        self.goHeapSysBytes = goHeapSysBytes
+        self.goNumGC = goNumGC
+        self.goGoroutines = goGoroutines
+    }
+}
+
+extension TunnelIPC {
+    public static func saveTunnelMetrics(
+        _ metrics: TunnelMetrics,
+        in dataDirectory: URL,
+        fileManager: FileManager = .default
+    ) {
+        guard let raw = try? JSONEncoder().encode(metrics) else { return }
+        try? fileManager.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        let target = dataDirectory.appendingPathComponent(tunnelMetricsFileName)
+        let tmp = dataDirectory.appendingPathComponent(tunnelMetricsFileName + ".tmp")
+        do {
+            try raw.write(to: tmp, options: [.atomic])
+            if fileManager.fileExists(atPath: target.path) {
+                _ = try? fileManager.replaceItemAt(target, withItemAt: tmp)
+            } else {
+                try fileManager.moveItem(at: tmp, to: target)
+            }
+        } catch {
+            try? fileManager.removeItem(at: tmp)
+        }
+    }
+
+    public static func loadTunnelMetrics(
+        in dataDirectory: URL,
+        fileManager: FileManager = .default
+    ) -> TunnelMetrics? {
+        let target = dataDirectory.appendingPathComponent(tunnelMetricsFileName)
+        guard let data = try? Data(contentsOf: target) else { return nil }
+        return try? JSONDecoder().decode(TunnelMetrics.self, from: data)
     }
 }
 

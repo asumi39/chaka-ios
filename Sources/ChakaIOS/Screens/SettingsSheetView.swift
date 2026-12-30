@@ -8,6 +8,7 @@ struct SettingsSheetView: View {
 
     @State private var confirmSignOut = false
     @State private var tailnetToRemove: TailnetProfile?
+    @State private var tunnelMetrics: TunnelMetrics?
 
     private var l10n: L10n { store.l10n }
 
@@ -210,6 +211,28 @@ struct SettingsSheetView: View {
                         .foregroundStyle(ChakaTheme.cobaltBright)
                         .padding(.top, 8)
                 }
+            }
+
+            settingsCard(title: "Tunnel metrics") {
+                if let m = tunnelMetrics {
+                    let mb = { (b: Int64) in String(format: "%.1f MB", Double(b) / 1_048_576) }
+                    Text("footprint \(mb(m.physFootprintBytes)) · peak \(mb(m.peakPhysFootprintBytes)) / 50 MB")
+                        .font(ChakaFont.caption.monospacedDigit())
+                        .foregroundStyle(ChakaTheme.porcelain)
+                    Text("cpu \(String(format: "%.0f", m.cpuSeconds))s · go heap \(mb(m.goHeapAllocBytes)) · GC \(m.goNumGC) · goroutines \(m.goGoroutines)")
+                        .font(ChakaFont.caption.monospacedDigit())
+                        .foregroundStyle(ChakaTheme.muted)
+                    Text(Date(timeIntervalSince1970: TimeInterval(m.updatedAtUnix)).formatted(date: .omitted, time: .standard))
+                        .font(ChakaFont.caption.monospacedDigit())
+                        .foregroundStyle(ChakaTheme.faint)
+                } else {
+                    Text("—")
+                        .font(ChakaFont.caption)
+                        .foregroundStyle(ChakaTheme.faint)
+                }
+            }
+            .onAppear {
+                tunnelMetrics = TunnelIPC.loadTunnelMetrics(in: store.tunnelManager.dataDirectory)
             }
 
             settingsCard(title: l10n.text(.manageTailnets)) {

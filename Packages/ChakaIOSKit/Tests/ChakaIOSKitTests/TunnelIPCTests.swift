@@ -143,3 +143,21 @@ final class TunnelIPCTests: XCTestCase {
         XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_230))
     }
 }
+
+extension TunnelIPCTests {
+    func testTunnelMetricsRoundTrip() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("chaka-metrics-\(UUID().uuidString)", isDirectory: true)
+        let m = TunnelMetrics(
+            updatedAtUnix: 1_800_000_000,
+            physFootprintBytes: 40_000_000,
+            peakPhysFootprintBytes: 47_000_000,
+            cpuSeconds: 123.5,
+            goHeapAllocBytes: 30_000_000,
+            goHeapSysBytes: 36_000_000,
+            goNumGC: 999,
+            goGoroutines: 210
+        )
+        TunnelIPC.saveTunnelMetrics(m, in: tmp)
+        XCTAssertEqual(TunnelIPC.loadTunnelMetrics(in: tmp), m)
+    }
+}
