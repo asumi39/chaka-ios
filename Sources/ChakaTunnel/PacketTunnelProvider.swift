@@ -24,7 +24,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var pathMonitor: NWPathMonitor?
     private var lastPathFingerprint: String?
     private var reconcileWorkItem: DispatchWorkItem?
+    private var lastReconcileAt: Date = .distantPast
     private var isTunnelRunning = false
+    private let persistQueue = DispatchQueue(label: "\(extensionBundleID).persist", qos: .utility)
+    private var pendingSnapshotJSON: String?
+    private var lastPersistedSnapshotJSON: String?
+    private var persistWorkItem: DispatchWorkItem?
 
     private var appGroupID: String {
         TunnelIPC.resolveAppGroupID(bundle: Bundle(for: Self.self))
@@ -178,7 +183,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler?(nil)
             return
         }
-        rpcQueue.async {
+        // Separate from rpcQueue (tunnel start/stop) so state.get polls are
+        // not serialized behind a long Connect() on the same queue.
+        DispatchQueue.global(qos: .userInitiated).async {
             let response = ChakaCoreRuntime.call(reqString)
             completionHandler?(response.data(using: .utf8))
         }
@@ -288,15 +295,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard fingerprint != self.lastPathFingerprint else { return }
             self.lastPathFingerprint = fingerprint
 
+            // Connecting itself flaps the path (utun appears, DNS changes);
+            // debounce longer and rate-limit reconciles so a path storm at
+            // connect time cannot hammer the core + snapshot pushes.
+            guard Date().timeIntervalSince(self.lastReconcileAt) > 10 else { return }
             self.reconcileWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 guard let self, self.isTunnelRunning else { return }
-                self.rpcQueue.async {
+                self.lastReconcileAt = Date()
+                DispatchQueue.global(qos: .utility).async {
                     ChakaCoreRuntime.reconcileNetwork()
                 }
             }
             self.reconcileWorkItem = item
-            self.pathQueue.asyncAfter(deadline: .now() + 1.0, execute: item)
+            self.pathQueue.asyncAfter(deadline: .now() + 3.0, execute: item)
         }
         monitor.start(queue: pathQueue)
         pathMonitor = monitor
@@ -311,10 +323,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func persistAndNotify(rawJSON: String) {
-        if let data = rawJSON.data(using: .utf8) {
-            TunnelIPC.saveCachedSnapshotData(data, in: dataDirectory)
+        // Coalesce bursts (connect-time mutation storm): at most one
+        // full-file write + Darwin notification per 500ms, latest wins,
+        // identical payloads dropped. Runs off the core callback thread.
+        persistQueue.async { [weak self] in
+            guard let self else { return }
+            if rawJSON == self.lastPersistedSnapshotJSON || rawJSON == self.pendingSnapshotJSON {
+                return
+            }
+            self.pendingSnapshotJSON = rawJSON
+            guard self.persistWorkItem == nil else { return }
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.persistQueue.async {
+                    self.persistWorkItem = nil
+                    guard let json = self.pendingSnapshotJSON else { return }
+                    self.pendingSnapshotJSON = nil
+                    self.lastPersistedSnapshotJSON = json
+                    if let data = json.data(using: .utf8) {
+                        TunnelIPC.saveCachedSnapshotData(data, in: self.dataDirectory)
+                    }
+                    self.postStateChangedNotification()
+                }
+            }
+            self.persistWorkItem = item
+            self.persistQueue.asyncAfter(deadline: .now() + 0.5, execute: item)
         }
-        postStateChangedNotification()
     }
 
     private func postStateChangedNotification() {

@@ -41,6 +41,8 @@ final class AppStore: ObservableObject {
     private var retryHandler: (() async -> Void)?
     private var isInitialized = false
     private var isSceneActive = true
+    private var pushDecodeInFlight = false
+    private var pendingPushJSON: String?
 
     init(
         tunnelManager: TunnelManager = TunnelManager(),
@@ -105,9 +107,25 @@ final class AppStore: ObservableObject {
             }
         }
         tunnelManager.onSnapshotPush = { [weak self] rawJSON in
-            Task { [weak self] in
-                guard let self, let snap = await self.client.decodeSnapshotOffMain(rawJSON) else { return }
-                await MainActor.run { self.applySnapshotIfChanged(snap) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // Coalesce connect-time push bursts: one decode at a time,
+                // only the latest payload matters.
+                if self.pushDecodeInFlight {
+                    self.pendingPushJSON = rawJSON
+                    return
+                }
+                self.pushDecodeInFlight = true
+                var next: String? = rawJSON
+                while let json = next {
+                    next = nil
+                    if let snap = await self.client.decodeSnapshotOffMain(json) {
+                        self.applySnapshotIfChanged(snap)
+                    }
+                    next = self.pendingPushJSON
+                    self.pendingPushJSON = nil
+                }
+                self.pushDecodeInFlight = false
             }
         }
     }

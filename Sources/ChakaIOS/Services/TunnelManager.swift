@@ -161,7 +161,7 @@ final class TunnelManager: @unchecked Sendable {
         await prefetchAssetsIfNeeded()
 
         // Release offline host-app core ownership before launching the isolated extension.
-        shutdownOfflineCore()
+        await shutdownOfflineCoreAsync()
 
         let mgr = try await ensureManager(enableOnDemand: false)
         TunnelIPC.resetCrashLoopGuard(in: dataDirectory)
@@ -276,7 +276,27 @@ final class TunnelManager: @unchecked Sendable {
             return true
         }
         if wasActive {
-            ChakaCoreRuntime.shutdown()
+            // Go Disconnect() is synchronous and can take a while; never run
+            // it on the caller's thread (status observer is on .main, and
+            // connect actions run on @MainActor).
+            DispatchQueue.global(qos: .userInitiated).async {
+                ChakaCoreRuntime.shutdown()
+            }
+        }
+    }
+
+    func shutdownOfflineCoreAsync() async {
+        let wasActive = stateQueue.sync { () -> Bool in
+            guard offlineCoreActive else { return false }
+            offlineCoreActive = false
+            return true
+        }
+        guard wasActive else { return }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                ChakaCoreRuntime.shutdown()
+                continuation.resume()
+            }
         }
     }
 
