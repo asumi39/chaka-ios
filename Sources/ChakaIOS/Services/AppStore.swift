@@ -36,6 +36,7 @@ final class AppStore: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var connectWatchdogTask: Task<Void, Never>?
     private var wasConnecting = false
+    private var wasConnected = false
     private var userRequestedDisconnect = false
     private var retryHandler: (() async -> Void)?
     private var isInitialized = false
@@ -67,6 +68,7 @@ final class AppStore: ObservableObject {
                     self.connectWatchdogTask?.cancel()
                     self.connectWatchdogTask = nil
                     self.wasConnecting = false
+                    self.wasConnected = true
                     self.userRequestedDisconnect = false
                     self.errorMessage = nil
                     self.tunnelManager.clearStartupDiagnostics()
@@ -77,15 +79,23 @@ final class AppStore: ObservableObject {
                 case .disconnected:
                     self.connectWatchdogTask?.cancel()
                     self.connectWatchdogTask = nil
-                    let shouldDiagnose = self.wasConnecting && !self.userRequestedDisconnect
+                    let unexpectedDrop = (self.wasConnecting || self.wasConnected) && !self.userRequestedDisconnect
+                    let wasMidSessionDrop = self.wasConnected && !self.userRequestedDisconnect
                     self.wasConnecting = false
+                    self.wasConnected = false
                     self.userRequestedDisconnect = false
-                    if shouldDiagnose,
-                       let diag = await self.tunnelManager.loadStartupDiagnostics(),
-                       !diag.isEmpty {
-                        self.errorMessage = diag
-                        self.retryHandler = { [weak self] in self?.connectVPN() }
-                        IOSPlatform.notificationHaptic(.error)
+                    if unexpectedDrop {
+                        if let diag = await self.tunnelManager.loadStartupDiagnostics(), !diag.isEmpty {
+                            self.errorMessage = diag
+                            self.retryHandler = { [weak self] in self?.connectVPN() }
+                            IOSPlatform.notificationHaptic(.error)
+                            if wasMidSessionDrop {
+                                await self.tunnelManager.syncOnDemandPreference(enabled: false, hasBoundAccount: self.isBound)
+                            }
+                        } else if wasMidSessionDrop {
+                            // Mid-session silent disconnect (e.g. Jetsam kill): disarm On-Demand to prevent a background respawn loop.
+                            await self.tunnelManager.syncOnDemandPreference(enabled: false, hasBoundAccount: self.isBound)
+                        }
                     }
                     await self.refreshStateFromCore()
                 default:
@@ -116,7 +126,7 @@ final class AppStore: ObservableObject {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             return v
         }
-        return "0.1.2"
+        return "0.1.3"
     }
     var updateInfo: UpdateInfo? { state?.update }
     var hasUpdateAttention: Bool {

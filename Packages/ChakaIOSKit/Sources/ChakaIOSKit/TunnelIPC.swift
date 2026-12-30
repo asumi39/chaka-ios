@@ -9,6 +9,8 @@ public enum TunnelIPC {
     public static let accountFileName = "account.json"
     public static let tunnelErrorFileName = "tunnel-last-error.txt"
     public static let tunnelStageFileName = "tunnel-startup-stage.txt"
+    public static let tunnelActiveSessionFileName = "tunnel-active-session.txt"
+    public static let tunnelUncleanRestartsFileName = "tunnel-unclean-restarts.txt"
 
     public static func stateChangedNotificationName(for appGroupID: String) -> String {
         let trimmed = appGroupID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,6 +96,58 @@ public enum TunnelIPC {
         fileManager: FileManager = .default
     ) -> String? {
         loadTextFile(named: tunnelStageFileName, in: dataDirectory, fileManager: fileManager)
+    }
+
+    /// Detects repeated unclean restarts (e.g. Jetsam SIGKILL before stopTunnel)
+    /// and trips a circuit breaker so On-Demand cannot respawn in a hot loop.
+    @discardableResult
+    public static func recordTunnelStartAndCheckCrashLoop(
+        in dataDirectory: URL,
+        now: TimeInterval = Date().timeIntervalSince1970,
+        windowSeconds: TimeInterval = 90,
+        maxUncleanStarts: Int = 3,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        let activeURL = dataDirectory.appendingPathComponent(tunnelActiveSessionFileName)
+        let hadUncleanSession = fileManager.fileExists(atPath: activeURL.path)
+
+        let raw = loadTextFile(named: tunnelUncleanRestartsFileName, in: dataDirectory, fileManager: fileManager) ?? ""
+        var timestamps: [TimeInterval] = raw
+            .split(whereSeparator: { $0.isNewline })
+            .compactMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
+            .filter { now - $0 <= windowSeconds && $0 <= now + 5 }
+
+        if hadUncleanSession {
+            timestamps.append(now)
+            let serialized = timestamps.map { String(format: "%.3f", $0) }.joined(separator: "\n")
+            saveTextFile(serialized, named: tunnelUncleanRestartsFileName, in: dataDirectory, fileManager: fileManager)
+        } else if !raw.isEmpty {
+            let serialized = timestamps.map { String(format: "%.3f", $0) }.joined(separator: "\n")
+            saveTextFile(serialized.isEmpty ? nil : serialized, named: tunnelUncleanRestartsFileName, in: dataDirectory, fileManager: fileManager)
+        }
+
+        if timestamps.count >= maxUncleanStarts {
+            saveTextFile(nil, named: tunnelActiveSessionFileName, in: dataDirectory, fileManager: fileManager)
+            return true
+        }
+
+        saveTextFile("1", named: tunnelActiveSessionFileName, in: dataDirectory, fileManager: fileManager)
+        return false
+    }
+
+    public static func markTunnelStoppedCleanly(
+        in dataDirectory: URL,
+        fileManager: FileManager = .default
+    ) {
+        saveTextFile(nil, named: tunnelActiveSessionFileName, in: dataDirectory, fileManager: fileManager)
+    }
+
+    public static func resetCrashLoopGuard(
+        in dataDirectory: URL,
+        fileManager: FileManager = .default
+    ) {
+        saveTextFile(nil, named: tunnelActiveSessionFileName, in: dataDirectory, fileManager: fileManager)
+        saveTextFile(nil, named: tunnelUncleanRestartsFileName, in: dataDirectory, fileManager: fileManager)
     }
 
     private static func saveTextFile(

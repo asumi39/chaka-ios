@@ -110,6 +110,8 @@ final class TunnelManager: @unchecked Sendable {
         proto.providerBundleIdentifier = tunnelBundleIdentifier
         proto.serverAddress = "Chaka"
         proto.disconnectOnSleep = false
+        proto.includeAllNetworks = false
+        proto.excludeLocalNetworks = true
         target.protocolConfiguration = proto
         target.localizedDescription = "Chaka"
         target.isEnabled = true
@@ -162,6 +164,7 @@ final class TunnelManager: @unchecked Sendable {
         shutdownOfflineCore()
 
         let mgr = try await ensureManager(enableOnDemand: false)
+        TunnelIPC.resetCrashLoopGuard(in: dataDirectory)
         TunnelIPC.saveTunnelError(nil, in: dataDirectory)
         TunnelIPC.saveStartupStage("launching_extension", in: dataDirectory)
         try mgr.connection.startVPNTunnel()
@@ -252,7 +255,7 @@ final class TunnelManager: @unchecked Sendable {
             if offlineCoreActive { return }
             try ChakaCoreRuntime.initialize(
                 dataDir: dataDirectory.path,
-                memoryLimitMB: ChakaCoreRuntime.defaultIOSMemoryLimitMB
+                memoryLimitMB: 0
             )
             ChakaCoreRuntime.setStateCallback { [weak self] rawJSON in
                 self?.onSnapshotPush?(rawJSON)

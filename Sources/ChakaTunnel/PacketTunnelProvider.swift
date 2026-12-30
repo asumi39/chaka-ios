@@ -9,8 +9,8 @@ import os.log
 /// NEPacketTunnelProvider hosting `ChakaCore` inside the isolated iOS extension process.
 ///
 /// Day-1 invariants:
-/// - Immediately calls `ChakaCoreRuntime.configureMemory(28)` (`GOMEMLIMIT=28MiB`, `GOGC=10`)
-///   to stay beneath Apple's 50 MB Jetsam ceiling.
+/// - Immediately calls `ChakaCoreRuntime.configureMemory(36)` (`GOMEMLIMIT=36MiB`, `GOGC=25`,
+///   `GOMAXPROCS<=2`) to stay beneath Apple's 50 MB Jetsam ceiling without GC thrashing.
 /// - Duplicates (`dup`) the kernel `utun` file descriptor so `sing-tun` owns its copy safely
 ///   without triggering `EXC_GUARD` or double-closing `packetFlow`'s descriptor.
 /// - Persists `state-snapshot.json` into the shared App Group container and broadcasts a
@@ -49,6 +49,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(nil)
                 return
             }
+            if TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: dataDir) {
+                let err = self.makeError(
+                    code: 1003,
+                    message: "VPN stopped after repeated unexpected restarts (iOS memory limit). Open Chaka to reconnect."
+                )
+                TunnelIPC.saveStartupStage("crash_loop_paused", in: dataDir)
+                self.recordStartupFailure(err.localizedDescription, in: dataDir)
+                completionHandler(err)
+                return
+            }
             TunnelIPC.saveTunnelError(nil, in: dataDir)
             TunnelIPC.saveStartupStage("init_core", in: dataDir)
 
@@ -58,6 +68,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     code: 1000,
                     message: "No subscription config cached; sign in from the Chaka app first."
                 )
+                TunnelIPC.markTunnelStoppedCleanly(in: dataDir)
                 self.recordStartupFailure(err.localizedDescription, in: dataDir)
                 completionHandler(err)
                 return
@@ -72,6 +83,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self?.persistAndNotify(rawJSON: rawJSON)
                 }
             } catch {
+                TunnelIPC.markTunnelStoppedCleanly(in: dataDir)
                 self.recordStartupFailure(error.localizedDescription, in: dataDir)
                 ChakaCoreRuntime.shutdown()
                 completionHandler(error)
@@ -87,6 +99,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 if let settingsError {
                     self.logger.error("Failed to apply tunnel network settings: \(settingsError.localizedDescription, privacy: .public)")
+                    TunnelIPC.markTunnelStoppedCleanly(in: dataDir)
                     self.recordStartupFailure(settingsError.localizedDescription, in: dataDir)
                     ChakaCoreRuntime.shutdown()
                     completionHandler(settingsError)
@@ -114,6 +127,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         completionHandler(nil)
                     } catch {
                         self.logger.error("ChakaCore startup failed: \(error.localizedDescription, privacy: .public)")
+                        TunnelIPC.markTunnelStoppedCleanly(in: dataDir)
                         self.recordStartupFailure(error.localizedDescription, in: dataDir)
                         ChakaCoreRuntime.shutdown()
                         completionHandler(error)
@@ -131,6 +145,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ChakaCoreRuntime.shutdown()
             if let self {
                 let dir = self.dataDirectory
+                TunnelIPC.markTunnelStoppedCleanly(in: dir)
                 if let cached = TunnelIPC.loadCachedSnapshot(in: dir) {
                     let offline = StateSnapshot(
                         connected: false,
@@ -180,9 +195,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             subnetMasks: [TunnelIPC.tunIPv4Mask]
         )
         ipv4.includedRoutes = [NEIPv4Route.default()]
+        // Never put 127.0.0.0/8 in excludedRoutes on iOS: excludedRoutes binds traffic to the
+        // physical Wi-Fi/cellular interface instead of lo0. Exclude link-local, multicast, and broadcast.
         ipv4.excludedRoutes = [
-            NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
             NEIPv4Route(destinationAddress: "169.254.0.0", subnetMask: "255.255.0.0"),
+            NEIPv4Route(destinationAddress: "224.0.0.0", subnetMask: "240.0.0.0"),
+            NEIPv4Route(destinationAddress: "255.255.255.255", subnetMask: "255.255.255.255"),
         ]
         settings.ipv4Settings = ipv4
 
@@ -191,6 +209,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             networkPrefixLengths: [NSNumber(value: TunnelIPC.tunIPv6PrefixLength)]
         )
         ipv6.includedRoutes = [NEIPv6Route.default()]
+        ipv6.excludedRoutes = [
+            NEIPv6Route(destinationAddress: "fe80::", networkPrefixLength: 10),
+            NEIPv6Route(destinationAddress: "ff00::", networkPrefixLength: 8),
+        ]
         settings.ipv6Settings = ipv6
 
         let dns = NEDNSSettings(servers: [TunnelIPC.tunDNSServer])

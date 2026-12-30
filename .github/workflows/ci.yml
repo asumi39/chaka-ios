@@ -21,8 +21,8 @@ permissions:
   contents: read
 
 env:
-  CHAKA_VERSION: "0.1.2"
-  CHAKA_BUILD_NUMBER: "3"
+  CHAKA_VERSION: "0.1.3"
+  CHAKA_BUILD_NUMBER: "4"
 
 jobs:
   build:
@@ -218,10 +218,10 @@ jobs:
           | **iOS ARM64 (Unsigned Preview)** | `{ipa}` | `{sums[ipa]}` |
 
           ### Highlights
-          - **Fixed iOS Packet Tunnel connection hang**: Separated `tunnelRemoteAddress` (`127.0.0.1`) from `NEDNSSettings.servers` (`172.19.0.2`) so iOS routes DNS queries through `utun` instead of bypassing the tunnel.
-          - **Safe POSIX `utun` discovery & ordered startup**: Removed private KVC lookup (`packetFlow.value(forKeyPath:)`) in favor of POSIX `getsockopt` scanning, and initializes `ChakaCore` before applying tunnel network settings.
-          - **Lower extension memory footprint**: Built `ChakaCore.xcframework` with `-tags with_gvisor,with_low_memory`, disabled `recvmsgx`/`sendmsgx` in mobile FD mode, pruned unused `rule-providers`, and added Host App rule-provider pre-warming before tunnel start.
-          - **Reliable disconnect & startup diagnostics**: Armed On-Demand only after a tunnel reaches `.connected`, disabled On-Demand before manual disconnect, stopped offline-core polling during `.connecting`/`.disconnecting`, and surfaced extension error/stage diagnostics with a 25s connect watchdog.
+          - **Eliminated post-connect overheating & Go GC thrashing**: Raised iOS soft memory cushion to `36 MiB`, changed `GOGC` from `10` to `25`, capped `GOMAXPROCS` to `2` on iOS, and stopped applying the extension memory cap to the Host App (`memoryLimitMB: 0`).
+          - **Stopped iOS kernel/listener overhead**: Set `find-process-mode: off` and stripped `PROCESS-*`/`UID` rules on iOS to eliminate per-connection `sysctl pcblist_n` lookups, dropped unused mobile `external-controller` / `dns.listen` sockets, lowered mobile `log-level` to `warning`, and disabled desktop background proxy-guard/forced-refresh storms inside `MobileMode`.
+          - **Fixed iOS `NEPacketTunnelProvider` routing**: Removed `127.0.0.0/8` from `NEIPv4Settings.excludedRoutes` (which routes to the physical interface instead of `lo0`), excluded IPv4/IPv6 link-local, multicast, and broadcast ranges, and set `excludeLocalNetworks = true` on `NETunnelProviderProtocol`.
+          - **On-Demand crash-loop protection**: Added a 3-strike App Group unclean-restart circuit breaker and automatically disarms On-Demand on unexpected mid-session disconnects (e.g., Jetsam kills).
 
           ### Requirements & Signing Note
           - iOS 16.0 or later (`arm64`)

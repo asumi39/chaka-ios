@@ -115,4 +115,31 @@ final class TunnelIPCTests: XCTestCase {
         let prefs = IOSPreferences.makeShared()
         XCTAssertEqual(prefs.language, prefs.language)
     }
+
+    func testCrashLoopCircuitBreaker() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("chaka-loop-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // Repeated clean start/stop cycles must never trip the circuit breaker.
+        for i in 0..<5 {
+            let t = TimeInterval(1_000 + i)
+            XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: t))
+            TunnelIPC.markTunnelStoppedCleanly(in: tmp)
+        }
+
+        // Unclean restarts (active session left behind) trip on the 3rd consecutive unclean restart.
+        XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_000)) // clean start
+        XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_010)) // unclean #1
+        XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_020)) // unclean #2
+        XCTAssertTrue(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_030))  // unclean #3 -> trip
+
+        // Expired timestamps outside the 90s window must not trip the breaker.
+        XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_200))
+
+        // Reset clears all active/restart state immediately.
+        XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_210)) // unclean #1
+        XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_220)) // unclean #2
+        TunnelIPC.resetCrashLoopGuard(in: tmp)
+        XCTAssertFalse(TunnelIPC.recordTunnelStartAndCheckCrashLoop(in: tmp, now: 2_230))
+    }
 }
