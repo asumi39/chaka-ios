@@ -26,7 +26,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     steps:
       - name: Checkout chaka-ios
         uses: actions/checkout@v4
@@ -56,6 +56,7 @@ jobs:
             export PATH="$RUNNER_TEMP/xcodegen-pkg/xcodegen/bin:$PATH"
           fi
           xcodebuild -version
+          xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator' || true
           xcodegen --version
 
       - name: Run ChakaIOSKit Swift unit tests
