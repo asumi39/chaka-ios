@@ -6,7 +6,7 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CORE_DIR="$(cd "${CHAKA_CORE_DIR:-$REPO_DIR/../chaka-core}" && pwd)"
 OUT_DIR="$REPO_DIR/Frameworks"
 OUT_XCF="$OUT_DIR/ChakaCore.xcframework"
-VERSION="${CHAKA_VERSION:-0.1.6}"
+VERSION="${CHAKA_VERSION:-0.1.7}"
 X_MOBILE_VER="v0.0.0-20250606033058-a2a15c67f36f"
 
 export GOTOOLCHAIN="${GOTOOLCHAIN:-local}"

@@ -405,6 +405,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let cpu = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
             + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
 
+        var uploadBytes: Int64 = 0
+        var downloadBytes: Int64 = 0
+        var connections: Int64 = 0
         var heapAlloc: Int64 = 0
         var heapSys: Int64 = 0
         var numGC: Int64 = 0
@@ -415,7 +418,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             heapSys = (obj["heapSysBytes"] as? NSNumber)?.int64Value ?? 0
             numGC = (obj["numGC"] as? NSNumber)?.int64Value ?? 0
             goroutines = (obj["goroutines"] as? NSNumber)?.int64Value ?? 0
+            uploadBytes = (obj["uploadBytes"] as? NSNumber)?.int64Value ?? 0
+            downloadBytes = (obj["downloadBytes"] as? NSNumber)?.int64Value ?? 0
+            connections = (obj["connections"] as? NSNumber)?.int64Value ?? 0
         }
+        let tun = Self.utunCounters()
 
         TunnelIPC.saveTunnelMetrics(
             TunnelMetrics(
@@ -426,10 +433,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 goHeapAllocBytes: heapAlloc,
                 goHeapSysBytes: heapSys,
                 goNumGC: numGC,
-                goGoroutines: goroutines
+                goGoroutines: goroutines,
+                tunInPackets: tun.inPackets,
+                tunOutPackets: tun.outPackets,
+                tunInBytes: tun.inBytes,
+                tunOutBytes: tun.outBytes,
+                uploadBytes: uploadBytes,
+                downloadBytes: downloadBytes,
+                connections: connections
             ),
             in: dataDirectory
         )
+    }
+
+    /// Sum utun* interface counters (getifaddrs AF_LINK if_data). Includes
+    /// every packet the system pushed into / pulled out of the tunnel, so a
+    /// routing/DNS loop is visible as packet counts racing while idle.
+    private static func utunCounters() -> (inPackets: Int64, outPackets: Int64, inBytes: Int64, outBytes: Int64) {
+        var result: (Int64, Int64, Int64, Int64) = (0, 0, 0, 0)
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
+        defer { freeifaddrs(ifaddr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let name = String(cString: cur.pointee.ifa_name)
+            if name.hasPrefix("utun"),
+               let addr = cur.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_LINK),
+               let dataPtr = cur.pointee.ifa_data {
+                let data = dataPtr.assumingMemoryBound(to: if_data.self).pointee
+                result.0 += Int64(data.ifi_ipackets)
+                result.1 += Int64(data.ifi_opackets)
+                result.2 += Int64(data.ifi_ibytes)
+                result.3 += Int64(data.ifi_obytes)
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return result
     }
 
     private func makeError(code: Int, message: String) -> NSError {

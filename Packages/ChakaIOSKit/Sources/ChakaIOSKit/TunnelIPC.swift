@@ -257,6 +257,16 @@ public struct TunnelMetrics: Codable, Sendable, Equatable {
     public var goHeapSysBytes: Int64
     public var goNumGC: Int64
     public var goGoroutines: Int64
+    // v0.1.7 packet-path counters (optional for older samples): utun
+    // interface totals from getifaddrs plus mihomo proxied bytes/live
+    // connections. A traffic loop shows packets/bytes climbing fast idle.
+    public var tunInPackets: Int64?
+    public var tunOutPackets: Int64?
+    public var tunInBytes: Int64?
+    public var tunOutBytes: Int64?
+    public var uploadBytes: Int64?
+    public var downloadBytes: Int64?
+    public var connections: Int64?
 
     public init(
         updatedAtUnix: Int64,
@@ -266,7 +276,14 @@ public struct TunnelMetrics: Codable, Sendable, Equatable {
         goHeapAllocBytes: Int64,
         goHeapSysBytes: Int64,
         goNumGC: Int64,
-        goGoroutines: Int64
+        goGoroutines: Int64,
+        tunInPackets: Int64? = nil,
+        tunOutPackets: Int64? = nil,
+        tunInBytes: Int64? = nil,
+        tunOutBytes: Int64? = nil,
+        uploadBytes: Int64? = nil,
+        downloadBytes: Int64? = nil,
+        connections: Int64? = nil
     ) {
         self.updatedAtUnix = updatedAtUnix
         self.physFootprintBytes = physFootprintBytes
@@ -276,6 +293,13 @@ public struct TunnelMetrics: Codable, Sendable, Equatable {
         self.goHeapSysBytes = goHeapSysBytes
         self.goNumGC = goNumGC
         self.goGoroutines = goGoroutines
+        self.tunInPackets = tunInPackets
+        self.tunOutPackets = tunOutPackets
+        self.tunInBytes = tunInBytes
+        self.tunOutBytes = tunOutBytes
+        self.uploadBytes = uploadBytes
+        self.downloadBytes = downloadBytes
+        self.connections = connections
     }
 }
 

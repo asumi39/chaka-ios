@@ -1,4 +1,5 @@
 import ChakaIOSKit
+import Darwin
 import SwiftUI
 
 struct SettingsSheetView: View {
@@ -9,6 +10,7 @@ struct SettingsSheetView: View {
     @State private var confirmSignOut = false
     @State private var tailnetToRemove: TailnetProfile?
     @State private var tunnelMetrics: TunnelMetrics?
+    @State private var hostMetrics: (footprintMB: Double, cpuSeconds: Double)?
 
     private var l10n: L10n { store.l10n }
 
@@ -222,6 +224,19 @@ struct SettingsSheetView: View {
                     Text("cpu \(String(format: "%.0f", m.cpuSeconds))s · go heap \(mb(m.goHeapAllocBytes)) · GC \(m.goNumGC) · goroutines \(m.goGoroutines)")
                         .font(ChakaFont.caption.monospacedDigit())
                         .foregroundStyle(ChakaTheme.muted)
+                    if let ip = m.tunInPackets, let op = m.tunOutPackets {
+                        Text("tun pkts in \(ip) · out \(op) · conns \(m.connections ?? 0)")
+                            .font(ChakaFont.caption.monospacedDigit())
+                            .foregroundStyle(ChakaTheme.muted)
+                        Text("tun bytes in \(mb(m.tunInBytes ?? 0)) · out \(mb(m.tunOutBytes ?? 0)) · proxy up \(mb(m.uploadBytes ?? 0)) · down \(mb(m.downloadBytes ?? 0))")
+                            .font(ChakaFont.caption.monospacedDigit())
+                            .foregroundStyle(ChakaTheme.muted)
+                    }
+                    if let h = hostMetrics {
+                        Text(String(format: "host footprint %.1f MB · cpu %.0fs", h.footprintMB, h.cpuSeconds))
+                            .font(ChakaFont.caption.monospacedDigit())
+                            .foregroundStyle(ChakaTheme.muted)
+                    }
                     Text(Date(timeIntervalSince1970: TimeInterval(m.updatedAtUnix)).formatted(date: .omitted, time: .standard))
                         .font(ChakaFont.caption.monospacedDigit())
                         .foregroundStyle(ChakaTheme.faint)
@@ -231,8 +246,14 @@ struct SettingsSheetView: View {
                         .foregroundStyle(ChakaTheme.faint)
                 }
             }
-            .onAppear {
-                tunnelMetrics = TunnelIPC.loadTunnelMetrics(in: store.tunnelManager.dataDirectory)
+            .task {
+                // Refresh every 5s while settings is open so cpu/packet
+                // rates can be read off two consecutive samples.
+                while !Task.isCancelled {
+                    tunnelMetrics = TunnelIPC.loadTunnelMetrics(in: store.tunnelManager.dataDirectory)
+                    hostMetrics = Self.sampleHostMetrics()
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
             }
 
             settingsCard(title: l10n.text(.manageTailnets)) {
@@ -482,5 +503,21 @@ struct SettingsSheetView: View {
                 .lineLimit(1)
         }
         .padding(.vertical, 7)
+    }
+
+    private static func sampleHostMetrics() -> (footprintMB: Double, cpuSeconds: Double) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        let footprint = kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let cpu = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
+            + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+        return (footprint, cpu)
     }
 }
