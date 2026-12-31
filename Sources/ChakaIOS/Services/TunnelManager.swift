@@ -255,7 +255,10 @@ final class TunnelManager: @unchecked Sendable {
             if offlineCoreActive { return }
             try ChakaCoreRuntime.initialize(
                 dataDir: dataDirectory.path,
-                memoryLimitMB: 0
+                // 128 MiB soft cap: 0 meant ConfigureMobileMemory was skipped
+                // entirely in the host (unbounded Go heap + all-core GOMAXPROCS),
+                // which left host footprint at ~560 MB after handoff.
+                memoryLimitMB: 128
             )
             ChakaCoreRuntime.setStateCallback { [weak self] rawJSON in
                 self?.onSnapshotPush?(rawJSON)
