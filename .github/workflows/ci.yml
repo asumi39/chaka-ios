@@ -29,7 +29,7 @@ concurrency:
 
 env:
   CHAKA_VERSION: "0.1.9"
-  CHAKA_BUILD_NUMBER: "7"
+  CHAKA_BUILD_NUMBER: "10"
 
 jobs:
   build:
@@ -228,10 +228,10 @@ jobs:
           | **iOS ARM64 (Unsigned Preview)** | `{ipa}` | `{sums[ipa]}` |
 
           ### Highlights
-          - **Eliminated post-connect overheating & Go GC thrashing**: Raised iOS soft memory cushion to `36 MiB`, changed `GOGC` from `10` to `25`, capped `GOMAXPROCS` to `2` on iOS, and stopped applying the extension memory cap to the Host App (`memoryLimitMB: 0`).
-          - **Stopped iOS kernel/listener overhead**: Set `find-process-mode: off` and stripped `PROCESS-*`/`UID` rules on iOS to eliminate per-connection `sysctl pcblist_n` lookups, dropped unused mobile `external-controller` / `dns.listen` sockets, lowered mobile `log-level` to `warning`, and disabled desktop background proxy-guard/forced-refresh storms inside `MobileMode`.
-          - **Fixed iOS `NEPacketTunnelProvider` routing**: Removed `127.0.0.0/8` from `NEIPv4Settings.excludedRoutes` (which routes to the physical interface instead of `lo0`), excluded IPv4/IPv6 link-local, multicast, and broadcast ranges, and set `excludeLocalNetworks = true` on `NETunnelProviderProtocol`.
-          - **On-Demand crash-loop protection**: Added a 3-strike App Group unclean-restart circuit breaker and automatically disarms On-Demand on unexpected mid-session disconnects (e.g., Jetsam kills).
+          - **Resolved post-connect overheating & memory pressure**: Paired with `chaka-core v0.1.6` (`36 MiB` extension soft limit, `GOGC=50`, `GOMAXPROCS<=2`, `sanitizeMobileConfig`, `log-level: error`, skipped in-extension subscription refresh, `172.19.0.2` DNS blacklist, `FreeOSMemory()` on shutdown) and capped Host App offline core at `128 MiB` soft limit (`memoryLimitMB: 128`).
+          - **Broke VPN status & preference feedback storms**: Reused cached `NETunnelProviderManager` (saving only on real diffs), filtered stale `NEVPNConnection` notifications with duplicate-status suppression in `TunnelManager` and `AppStore`, serialized host RPCs on `appMessageQueue`, rate-limited `NWPathMonitor` reconciles (3s debounce / 10s limit), and coalesced snapshot writes/Darwin pushes (500ms).
+          - **Eliminated UI & connect-time jank**: Flattened node rows into direct `LazyVStack` children with `Equatable` `NodeRowView`, moved snapshot JSON decoding off `@MainActor` with push coalescing, serialized offline core shutdown off the main thread, rendered cached snapshots first on cold start, and paused polling in background.
+          - **Fixed iOS TUN routing & crash-loop safety**: Removed `127.0.0.0/8` from `NEIPv4Settings.excludedRoutes`, excluded IPv4/IPv6 link-local/multicast/broadcast, enabled `excludeLocalNetworks = true` and `dns.matchDomainsNoSearch = true`, added 3-strike App Group crash-loop circuit breaker + auto On-Demand disarm on unexpected disconnects, and added extension/host diagnostic metrics in Settings.
 
           ### Requirements & Signing Note
           - iOS 16.0 or later (`arm64`)

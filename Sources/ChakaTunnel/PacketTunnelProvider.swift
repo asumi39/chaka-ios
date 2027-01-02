@@ -9,7 +9,7 @@ import os.log
 /// NEPacketTunnelProvider hosting `ChakaCore` inside the isolated iOS extension process.
 ///
 /// Day-1 invariants:
-/// - Immediately calls `ChakaCoreRuntime.configureMemory(36)` (`GOMEMLIMIT=36MiB`, `GOGC=25`,
+/// - Immediately calls `ChakaCoreRuntime.configureMemory(36)` (`GOMEMLIMIT=36MiB`, `GOGC=50`,
 ///   `GOMAXPROCS<=2`) to stay beneath Apple's 50 MB Jetsam ceiling without GC thrashing.
 /// - Duplicates (`dup`) the kernel `utun` file descriptor so `sing-tun` owns its copy safely
 ///   without triggering `EXC_GUARD` or double-closing `packetFlow`'s descriptor.

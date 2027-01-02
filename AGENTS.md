@@ -8,12 +8,12 @@
 
 | Repository | Visibility | Stack | Status |
 | --- | --- | --- | --- |
-| `asumi39/chaka-core` | Public (MIT) | Go 1.24 · `mihomo v1.19.36` · `sing-tun@v0.4.30` | **Production · `v0.1.5`** |
+| `asumi39/chaka-core` | Public (MIT) | Go 1.24 · `mihomo v1.19.36` · `sing-tun@v0.4.30` | **Production · `v0.1.6`** |
 | `asumi39/chaka-macos` | Public (MIT) | SwiftPM · SwiftUI · AppKit · WKWebView | **Production · `v0.1.4` (`main`)** |
-| `asumi39/chaka-windows` | Public (MIT) | .NET 8 · WinUI 3 (`ARM64` + `x64`) · WebView2 · Inno Setup 6 | **Preview · `v0.1.1`** |
+| `asumi39/chaka-windows` | Public (MIT) | .NET 8 · WinUI 3 (`ARM64` + `x64`) · WebView2 · Inno Setup 6 | **Preview · `v0.1.2`** |
 | `asumi39/chaka-linux` | Public (MIT) | Rust · GTK4 / Libadwaita · systemd | Scaffold |
-| `asumi39/chaka-android` | Public (MIT) | Kotlin · Jetpack Compose · VpnService | **Preview · `v0.1.0`** |
-| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.4` (`main`)** |
+| `asumi39/chaka-android` | Public (MIT) | Kotlin · Jetpack Compose · VpnService | **Preview · `v0.1.1`** |
+| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.9`** |
 
 ## Shared Product Principles & Non-Negotiable Invariants
 
@@ -22,7 +22,7 @@
 - **Zero hardcoded service domains**: Never embed private backend hostnames, IPs, or tokens in public code, tests, docs, or release notes. All runtime configuration, sync intervals, update feeds, and announcements come from backend live runtime JSON.
 - **Five Day-1 iOS invariants** (see [`docs/IOS-READINESS.md`](docs/IOS-READINESS.md)):
   1. **Process isolation**: Run `chaka-core` strictly inside `NEPacketTunnelProvider` while VPN is active; communicate with the SwiftUI host app via `sendProviderMessage` + App Group `state-snapshot.json` + Darwin notification. Always call `ChakaCoreRuntime.shutdown()` in the host app before starting the tunnel.
-  2. **50 MB Jetsam ceiling**: Call `ChakaCoreRuntime.configureMemory(36)` (`debug.SetMemoryLimit(36 MiB)`, `debug.SetGCPercent(25)`, `GOMAXPROCS<=2` on iOS) immediately in `PacketTunnelProvider.init()` and `startTunnel`. Do not apply the extension cap to the Host App (`memoryLimitMB: 0`).
+  2. **50 MB Jetsam ceiling**: Call `ChakaCoreRuntime.configureMemory(36)` (`debug.SetMemoryLimit(36 MiB)`, `debug.SetGCPercent(50)`, `GOMAXPROCS<=2` on iOS) immediately in `PacketTunnelProvider.init()` and `startTunnel`. The Host App uses a 128 MiB soft cap (`memoryLimitMB: 128`) and frees OS heap pages via `FreeOSMemory()` on handoff.
   3. **App Group container**: Inject all state paths from `group.xyz.asumi.chaka` (with safe Application Support fallback for unsigned Simulator builds).
   4. **Single-active Tailnet & `.mrs` rulesets**: Mutually exclusive `tsnet` stacks and binary `.mrs` rulesets minimize peak RAM.
   5. **Duplicated FD TUN handoff**: `PacketTunnelProvider` calls `dup(rawFd)` before passing the descriptor into `ChakaCoreRuntime.start(tunFd:)` (MTU `4064`), avoiding double-close / `EXC_GUARD`.
@@ -62,6 +62,6 @@ swift test --package-path Packages/ChakaIOSKit
 
 ## Current Status & Next Steps
 
-- **Current status**: `0.1.5` (build `6`) on `main` (paired with `chaka-core v0.1.5`) — fixes post-connect overheating/GC thrashing (`ConfigureMobileMemory(36)`, `GOGC=25`, `GOMAXPROCS<=2` on iOS), removes `127.0.0.0/8` from `NEIPv4Settings.excludedRoutes`, excludes multicast/broadcast/link-local routes + sets `excludeLocalNetworks = true`, stops throttling the Host App (`memoryLimitMB: 0`), disarms On-Demand on mid-session drops, and adds a 3-strike App Group crash-loop circuit breaker.
+- **Current status**: `0.1.9` (build `10`) on `main` (paired with `chaka-core v0.1.6`) — overheating resolved (`ConfigureMobileMemory(36)`, `GOGC=50`, `GOMAXPROCS<=2`, `sanitizeMobileConfig`, `log-level: error`, skipped in-extension subscription refresh, `172.19.0.2` DNS blacklist, `FreeOSMemory()` on shutdown, Host App `128 MiB` soft cap), UI & connect-time jank eliminated (flat `LazyVStack` + `Equatable` `NodeRowView`, off-main snapshot decode with coalescing, serialized `coreQueue`), `NEVPNStatusDidChange` / `loadAllFromPreferences` feedback storms broken, and extension/host diagnostic metrics added in Settings.
 - **Next steps**:
-  - Verify `v0.1.5` TestFlight build on physical iPhone/iPad (idle/streaming thermals, peak RSS inside `ChakaTunnel.appex`, Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand).
+  - Continue monitoring real-device TestFlight metrics on iPhone/iPad (idle/streaming thermals, peak RSS inside `ChakaTunnel.appex`, Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand).
