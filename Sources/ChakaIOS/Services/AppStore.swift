@@ -31,6 +31,7 @@ final class AppStore: ObservableObject {
     @Published var sessionDismissedAnnouncements: Set<String> = []
 
     let tunnelManager: TunnelManager
+    let clientLogs = ClientLogBuffer()
     private let client: CoreClient
     private let prefs: IOSPreferences
     private var pollTask: Task<Void, Never>?
@@ -66,6 +67,7 @@ final class AppStore: ObservableObject {
                 // re-runs On-Demand/RPC handoffs in a feedback loop.
                 guard status != self.vpnStatus else { return }
                 self.vpnStatus = status
+                self.clientLogs.append(level: "info", message: "VPN status -> \(status.rawValue)")
                 switch status {
                 case .connecting:
                     self.wasConnecting = true
@@ -93,6 +95,7 @@ final class AppStore: ObservableObject {
                     self.userRequestedDisconnect = false
                     if unexpectedDrop {
                         if let diag = await self.tunnelManager.loadStartupDiagnostics(), !diag.isEmpty {
+                            self.clientLogs.append(level: "error", message: "Unexpected disconnect: \(diag)")
                             self.errorMessage = diag
                             self.retryHandler = { [weak self] in self?.connectVPN() }
                             IOSPlatform.notificationHaptic(.error)
@@ -101,6 +104,7 @@ final class AppStore: ObservableObject {
                             }
                         } else if wasMidSessionDrop {
                             // Mid-session silent disconnect (e.g. Jetsam kill): disarm On-Demand to prevent a background respawn loop.
+                            self.clientLogs.append(level: "warn", message: "Mid-session silent disconnect; disarmed On-Demand")
                             await self.tunnelManager.syncOnDemandPreference(enabled: false, hasBoundAccount: self.isBound)
                         }
                     }
@@ -149,7 +153,7 @@ final class AppStore: ObservableObject {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             return v
         }
-        return "0.1.9"
+        return "0.2.0"
     }
     var updateInfo: UpdateInfo? { state?.update }
     var hasUpdateAttention: Bool {
@@ -225,6 +229,7 @@ final class AppStore: ObservableObject {
                 isInitialized = true
                 phase = .ready
                 isBootstrapping = false
+                clientLogs.append(level: "info", message: "Ready (core \(ver.coreVersion), mode \(ver.kernelMode))")
                 startPolling()
                 maybeClaimAnnouncement()
                 if snap.update?.autoCheck != false {
@@ -243,6 +248,7 @@ final class AppStore: ObservableObject {
                     }
                 }
             } catch {
+                clientLogs.append(level: "error", message: "Bootstrap failed: \(error.localizedDescription)")
                 isBootstrapping = false
                 errorMessage = error.localizedDescription
                 if state == nil {
@@ -631,12 +637,43 @@ final class AppStore: ObservableObject {
             do {
                 try await operation()
             } catch {
+                self.clientLogs.append(level: "error", message: error.localizedDescription)
                 if let retry {
                     self.retryHandler = { retry() }
                 }
                 self.errorMessage = error.localizedDescription
                 IOSPlatform.notificationHaptic(.error)
             }
+        }
+    }
+
+    func tailLogs(afterSeq: UInt64, limit: Int = 200) async -> LogsResult? {
+        try? await client.tailLogs(afterSeq: afterSeq, limit: limit)
+    }
+
+    func clearAllLogs() async {
+        clientLogs.clear()
+        do {
+            _ = try await client.clearLogs()
+        } catch {
+            clientLogs.append(level: "warn", message: "Clear core logs failed: \(error.localizedDescription)")
+        }
+    }
+
+    func setCoreLogLevel(_ level: String) async -> String? {
+        do {
+            let res = try await client.setLogLevel(level)
+            clientLogs.append(level: "info", message: "Core log level set to \(res.logLevel)")
+            return res.logLevel
+        } catch {
+            clientLogs.append(level: "error", message: "Set core log level failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func resetCoreLogLevelInBackground(level: String = "warn") {
+        Task {
+            _ = try? await client.setLogLevel(level)
         }
     }
 }

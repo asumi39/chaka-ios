@@ -104,6 +104,26 @@ public final class CoreClient: @unchecked Sendable {
         try await invoke(method: "update.setConfig", params: params)
     }
 
+    public func tailLogs(
+        afterSeq: UInt64? = nil,
+        limit: Int? = 200,
+        level: String? = nil,
+        source: String? = nil
+    ) async throws -> LogsResult {
+        try await invoke(
+            method: "logs.tail",
+            params: LogsTailParams(afterSeq: afterSeq, limit: limit, level: level, source: source)
+        )
+    }
+
+    public func clearLogs() async throws -> OKResult {
+        try await invoke(method: "logs.clear", params: EmptyParams())
+    }
+
+    public func setLogLevel(_ level: String) async throws -> LogLevelResult {
+        try await invoke(method: "logs.setLevel", params: LogsSetLevelParams(level: level))
+    }
+
     public func shutdown() async throws -> OKResult {
         try await invoke(method: "core.shutdown", params: EmptyParams())
     }

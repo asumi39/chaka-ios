@@ -8,12 +8,12 @@
 
 | Repository | Visibility | Stack | Status |
 | --- | --- | --- | --- |
-| `asumi39/chaka-core` | Public (MIT) | Go 1.24 · `mihomo v1.19.36` · `sing-tun@v0.4.30` | **Production · `v0.1.6`** |
-| `asumi39/chaka-macos` | Public (MIT) | SwiftPM · SwiftUI · AppKit · WKWebView | **Production · `v0.1.4` (`main`)** |
-| `asumi39/chaka-windows` | Public (MIT) | .NET 8 · WinUI 3 (`ARM64` + `x64`) · WebView2 · Inno Setup 6 | **Preview · `v0.1.2`** |
+| `asumi39/chaka-core` | Public (MIT) | Go 1.24 · `mihomo v1.19.36` · `sing-tun@v0.4.30` | **Production · `v0.2.0`** |
+| `asumi39/chaka-macos` | Public (MIT) | SwiftPM · SwiftUI · AppKit · WKWebView | **Production · `v0.2.0`** |
+| `asumi39/chaka-windows` | Public (MIT) | .NET 8 · WinUI 3 (`ARM64` + `x64`) · WebView2 · Inno Setup 6 | **Preview · `v0.2.0`** |
 | `asumi39/chaka-linux` | Public (MIT) | Rust · GTK4 / Libadwaita · systemd | Scaffold |
-| `asumi39/chaka-android` | Public (MIT) | Kotlin · Jetpack Compose · VpnService | **Preview · `v0.1.1`** |
-| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.1.9`** |
+| `asumi39/chaka-android` | Public (MIT) | Kotlin · Jetpack Compose · VpnService | **Preview · `v0.2.0`** |
+| `asumi39/chaka-ios` | Public (MIT) | SwiftUI · `NEPacketTunnelProvider` | **Preview · `v0.2.0`** |
 
 ## Shared Product Principles & Non-Negotiable Invariants
 
@@ -62,6 +62,6 @@ swift test --package-path Packages/ChakaIOSKit
 
 ## Current Status & Next Steps
 
-- **Current status**: `0.1.9` (build `10`) on `main` (paired with `chaka-core v0.1.6`) — overheating resolved (`ConfigureMobileMemory(36)`, `GOGC=50`, `GOMAXPROCS<=2`, `sanitizeMobileConfig`, `log-level: error`, skipped in-extension subscription refresh, `172.19.0.2` DNS blacklist, `FreeOSMemory()` on shutdown, Host App `128 MiB` soft cap), UI & connect-time jank eliminated (flat `LazyVStack` + `Equatable` `NodeRowView`, off-main snapshot decode with coalescing, serialized `coreQueue`), `NEVPNStatusDidChange` / `loadAllFromPreferences` feedback storms broken, and extension/host diagnostic metrics added in Settings.
+- **Current status**: `0.2.0` (build `11`) on `main` (paired with `chaka-core v0.2.0`) — adds the hidden real-time **Debug Console** (`DebugConsoleSheetView`, `ClientLogBuffer`, `logs.tail`/`logs.clear`/`logs.setLevel`, `RuntimeStats`, 5-tap version row trigger in Settings → Updates, auto-reset to `warn` core level on close, trilingual l10n), consolidates extension/host diagnostic metrics out of Settings → Network into the Debug Console, and retains all `v0.1.9` low-memory/thermal/feedback-storm fixes (`ConfigureMobileMemory(36)`, `GOGC=50`, `GOMAXPROCS<=2`, Host App `128 MiB` soft cap, flat `LazyVStack`, off-main snapshot decode with coalescing).
 - **Next steps**:
-  - Continue monitoring real-device TestFlight metrics on iPhone/iPad (idle/streaming thermals, peak RSS inside `ChakaTunnel.appex`, Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand).
+  - Continue monitoring real-device TestFlight metrics on iPhone/iPad (idle/streaming thermals, peak RSS inside `ChakaTunnel.appex`, hidden Debug Console live logs, Tailscale OAuth, `NWPathMonitor` transitions, and Connect on Demand).

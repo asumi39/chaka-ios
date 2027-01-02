@@ -3,8 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${CHAKA_VERSION:-0.1.9}"
-BUILD_NUMBER="${CHAKA_BUILD_NUMBER:-10}"
+VERSION="${CHAKA_VERSION:-0.2.0}"
+BUILD_NUMBER="${CHAKA_BUILD_NUMBER:-11}"
 BUNDLE_ID="${CHAKA_BUNDLE_ID:-xyz.asumi.chaka}"
 APP_GROUP="${CHAKA_APP_GROUP:-group.${BUNDLE_ID}}"
 DERIVED="$REPO_DIR/build/DerivedData"

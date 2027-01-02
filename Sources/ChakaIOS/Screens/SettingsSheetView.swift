@@ -1,5 +1,4 @@
 import ChakaIOSKit
-import Darwin
 import Foundation
 import SwiftUI
 
@@ -10,10 +9,8 @@ struct SettingsSheetView: View {
 
     @State private var confirmSignOut = false
     @State private var tailnetToRemove: TailnetProfile?
-    @State private var tunnelMetrics: TunnelMetrics?
-    @State private var hostMetrics: (footprintMB: Double, cpuSeconds: Double, cpuPercent: Double?)?
-    @State private var prevHostSample: (uptime: TimeInterval, cpuSeconds: Double)?
-    @State private var hostDiag: HostTunnelDiagnostics?
+    @State private var showDebugConsole = false
+    @State private var versionTaps: [Date] = []
 
     private var l10n: L10n { store.l10n }
 
@@ -90,6 +87,9 @@ struct SettingsSheetView: View {
             }
         } message: {
             Text(l10n.text(.removeTailnetConfirmBody))
+        }
+        .sheet(isPresented: $showDebugConsole) {
+            DebugConsoleSheetView(store: store)
         }
     }
 
@@ -218,74 +218,6 @@ struct SettingsSheetView: View {
                 }
             }
 
-            settingsCard(title: "Tunnel metrics") {
-                if let m = tunnelMetrics {
-                    let mb = { (b: Int64) in String(format: "%.1f MB", Double(b) / 1_048_576) }
-                    let cpuRate = m.cpuPercent.map { String(format: " (%.0f%%)", $0) } ?? ""
-                    let gcRate = m.gcPerMin.map { String(format: " (%.0f/m)", $0) } ?? ""
-                    Text("footprint \(mb(m.physFootprintBytes)) · peak \(mb(m.peakPhysFootprintBytes)) / 50 MB")
-                        .font(ChakaFont.caption.monospacedDigit())
-                        .foregroundStyle(ChakaTheme.porcelain)
-                    Text("cpu \(String(format: "%.1f", m.cpuSeconds))s\(cpuRate) · go heap \(mb(m.goHeapAllocBytes)) · GC \(m.goNumGC)\(gcRate) · goroutines \(m.goGoroutines)")
-                        .font(ChakaFont.caption.monospacedDigit())
-                        .foregroundStyle(ChakaTheme.muted)
-                    if let ip = m.tunInPackets, let op = m.tunOutPackets {
-                        let ifaceLabel = m.utunName.map { "tun(\($0))" } ?? "tun"
-                        let inRate = m.tunInPktsPerSec.map { String(format: " (%.1f/s)", $0) } ?? ""
-                        let outRate = m.tunOutPktsPerSec.map { String(format: " (%.1f/s)", $0) } ?? ""
-                        Text("\(ifaceLabel) pkts in \(ip)\(inRate) · out \(op)\(outRate) · conns \(m.connections ?? 0)")
-                            .font(ChakaFont.caption.monospacedDigit())
-                            .foregroundStyle(ChakaTheme.muted)
-                        Text("tun bytes in \(mb(m.tunInBytes ?? 0)) · out \(mb(m.tunOutBytes ?? 0)) · proxy up \(mb(m.uploadBytes ?? 0)) · down \(mb(m.downloadBytes ?? 0))")
-                            .font(ChakaFont.caption.monospacedDigit())
-                            .foregroundStyle(ChakaTheme.muted)
-                    }
-                    if let msgCount = m.appMsgCount {
-                        let msgRate = m.appMsgPerMin.map { String(format: " (%.0f/m)", $0) } ?? ""
-                        Text("ext rpc \(msgCount)\(msgRate) · push \(m.snapshotPushCount ?? 0) · path \(m.pathReconcileCount ?? 0)")
-                            .font(ChakaFont.caption.monospacedDigit())
-                            .foregroundStyle(ChakaTheme.muted)
-                    }
-                    Text(Date(timeIntervalSince1970: TimeInterval(m.updatedAtUnix)).formatted(date: .omitted, time: .standard))
-                        .font(ChakaFont.caption.monospacedDigit())
-                        .foregroundStyle(ChakaTheme.faint)
-                } else {
-                    Text("—")
-                        .font(ChakaFont.caption)
-                        .foregroundStyle(ChakaTheme.faint)
-                }
-                if let h = hostMetrics {
-                    let hRate = h.cpuPercent.map { String(format: " (%.0f%%)", $0) } ?? ""
-                    Text("host footprint \(String(format: "%.1f", h.footprintMB)) MB · cpu \(String(format: "%.1f", h.cpuSeconds))s\(hRate)")
-                        .font(ChakaFont.caption.monospacedDigit())
-                        .foregroundStyle(ChakaTheme.muted)
-                }
-                if let d = hostDiag {
-                    Text("host vpnEv \(d.statusDelivered) (dup \(d.statusDuplicates)/ign \(d.statusIgnored)) · prefs \(d.loadPrefsCalls)/\(d.savePrefsCalls) · rpc \(d.providerRPCCalls)")
-                        .font(ChakaFont.caption.monospacedDigit())
-                        .foregroundStyle(ChakaTheme.muted)
-                }
-            }
-            .task {
-                // Refresh every 5s while settings is open so cpu/packet/RPC
-                // rates can be read off two consecutive samples.
-                while !Task.isCancelled {
-                    tunnelMetrics = TunnelIPC.loadTunnelMetrics(in: store.tunnelManager.dataDirectory)
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let rawHost = Self.sampleHostMetrics()
-                    let hostPct: Double? = {
-                        guard let prev = prevHostSample else { return nil }
-                        let dt = now - prev.uptime
-                        guard dt >= 0.5 else { return nil }
-                        return max(0, (rawHost.cpuSeconds - prev.cpuSeconds) / dt * 100.0)
-                    }()
-                    prevHostSample = (now, rawHost.cpuSeconds)
-                    hostMetrics = (rawHost.footprintMB, rawHost.cpuSeconds, hostPct)
-                    hostDiag = store.tunnelManager.hostDiagnostics()
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
-                }
-            }
-
             settingsCard(title: l10n.text(.manageTailnets)) {
                 if tailnets.isEmpty {
                     Text(l10n.text(.tailnetEmptySettings))
@@ -364,6 +296,16 @@ struct SettingsSheetView: View {
 
         return settingsCard(title: l10n.text(.softwareUpdate)) {
             keyValueRow(l10n.text(.appVersionLabel), "v\(store.appVersion)")
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    let now = Date()
+                    versionTaps = versionTaps.filter { now.timeIntervalSince($0) <= 3.0 }
+                    versionTaps.append(now)
+                    if versionTaps.count >= 5 {
+                        versionTaps.removeAll()
+                        showDebugConsole = true
+                    }
+                }
             Rectangle().fill(ChakaTheme.hairline).frame(height: 1)
 
             HStack {
@@ -533,21 +475,5 @@ struct SettingsSheetView: View {
                 .lineLimit(1)
         }
         .padding(.vertical, 7)
-    }
-
-    private static func sampleHostMetrics() -> (footprintMB: Double, cpuSeconds: Double) {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let kr = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        let footprint = kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
-        var usage = rusage()
-        getrusage(RUSAGE_SELF, &usage)
-        let cpu = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
-            + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
-        return (footprint, cpu)
     }
 }

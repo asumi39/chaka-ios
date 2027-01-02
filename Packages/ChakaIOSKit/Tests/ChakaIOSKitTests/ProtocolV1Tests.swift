@@ -107,4 +107,60 @@ final class ProtocolV1Tests: XCTestCase {
         XCTAssertEqual(u.displayLatestVersion, "v0.2.0")
         XCTAssertEqual(u.actionURL?.absoluteString, "https://releases.example.invalid/app.ipa")
     }
+
+    func testLogsResultDecodeAndRuntimeStats() throws {
+        let raw = """
+        {
+          "entries": [
+            {"seq": 1, "time": "2027-01-02T01:02:03.456Z", "level": "info", "source": "core", "message": "started"},
+            {"seq": 2, "time": "2027-01-02T01:02:04.000Z", "level": "warn", "source": "mihomo", "message": "retry"}
+          ],
+          "nextSeq": 2,
+          "dropped": 0,
+          "logLevel": "warn",
+          "stats": {
+            "coreVersion": "0.2.0",
+            "goos": "ios",
+            "goarch": "arm64",
+            "pid": 100,
+            "uptimeSeconds": 90,
+            "heapAllocBytes": 1048576,
+            "heapSysBytes": 2097152,
+            "numGC": 4,
+            "goroutines": 18,
+            "gomaxprocs": 2,
+            "uploadBytes": 2048,
+            "downloadBytes": 4096,
+            "connections": 2,
+            "mobileMode": true
+          }
+        }
+        """.data(using: .utf8)!
+
+        let res = try JSONDecoder().decode(LogsResult.self, from: raw)
+        XCTAssertEqual(res.nextSeq, 2)
+        XCTAssertEqual(res.logLevel, "warn")
+        XCTAssertEqual(res.entries?.count, 2)
+        XCTAssertEqual(res.entries?[1].source, "mihomo")
+        XCTAssertEqual(res.stats?.coreVersion, "0.2.0")
+        XCTAssertEqual(res.stats?.mobileMode, true)
+    }
+
+    func testClientLogBufferWrapAndClear() {
+        let buf = ClientLogBuffer(capacity: 3)
+        buf.append(level: "info", message: "one")
+        buf.append(level: "warning", message: "two")
+        buf.append(level: "err", message: "three")
+        buf.append(level: "debug", message: "four")
+        buf.append(level: "info", message: "   ")
+
+        let snap = buf.snapshot()
+        XCTAssertEqual(snap.count, 3)
+        XCTAssertEqual(snap.map(\.message), ["two", "three", "four"])
+        XCTAssertEqual(snap.map(\.level), ["warn", "error", "debug"])
+        XCTAssertTrue(snap.allSatisfy { $0.source == "client" })
+
+        buf.clear()
+        XCTAssertTrue(buf.snapshot().isEmpty)
+    }
 }
