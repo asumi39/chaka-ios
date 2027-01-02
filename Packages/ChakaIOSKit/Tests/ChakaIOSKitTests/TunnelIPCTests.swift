@@ -147,6 +147,7 @@ final class TunnelIPCTests: XCTestCase {
 extension TunnelIPCTests {
     func testTunnelMetricsRoundTrip() {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("chaka-metrics-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
         let m = TunnelMetrics(
             updatedAtUnix: 1_800_000_000,
             physFootprintBytes: 40_000_000,
@@ -155,7 +156,24 @@ extension TunnelIPCTests {
             goHeapAllocBytes: 30_000_000,
             goHeapSysBytes: 36_000_000,
             goNumGC: 999,
-            goGoroutines: 210
+            goGoroutines: 210,
+            tunInPackets: 1200,
+            tunOutPackets: 900,
+            tunInBytes: 512_000,
+            tunOutBytes: 256_000,
+            uploadBytes: 128_000,
+            downloadBytes: 384_000,
+            connections: 6,
+            sampleIntervalSecs: 5.0,
+            cpuPercent: 4.5,
+            gcPerMin: 12.0,
+            tunInPktsPerSec: 3.2,
+            tunOutPktsPerSec: 2.1,
+            utunName: "utun4",
+            appMsgCount: 15,
+            appMsgPerMin: 6.0,
+            pathReconcileCount: 1,
+            snapshotPushCount: 3
         )
         TunnelIPC.saveTunnelMetrics(m, in: tmp)
         XCTAssertEqual(TunnelIPC.loadTunnelMetrics(in: tmp), m)

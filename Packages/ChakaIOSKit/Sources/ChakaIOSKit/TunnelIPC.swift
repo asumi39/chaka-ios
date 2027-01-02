@@ -267,6 +267,19 @@ public struct TunnelMetrics: Codable, Sendable, Equatable {
     public var uploadBytes: Int64?
     public var downloadBytes: Int64?
     public var connections: Int64?
+    // Interval-delta rate metrics and control-plane counters (optional for
+    // backward compatibility with older samples) to isolate CPU/GC/IPC/packet
+    // storms without ambiguity.
+    public var sampleIntervalSecs: Double?
+    public var cpuPercent: Double?
+    public var gcPerMin: Double?
+    public var tunInPktsPerSec: Double?
+    public var tunOutPktsPerSec: Double?
+    public var utunName: String?
+    public var appMsgCount: Int64?
+    public var appMsgPerMin: Double?
+    public var pathReconcileCount: Int64?
+    public var snapshotPushCount: Int64?
 
     public init(
         updatedAtUnix: Int64,
@@ -283,7 +296,17 @@ public struct TunnelMetrics: Codable, Sendable, Equatable {
         tunOutBytes: Int64? = nil,
         uploadBytes: Int64? = nil,
         downloadBytes: Int64? = nil,
-        connections: Int64? = nil
+        connections: Int64? = nil,
+        sampleIntervalSecs: Double? = nil,
+        cpuPercent: Double? = nil,
+        gcPerMin: Double? = nil,
+        tunInPktsPerSec: Double? = nil,
+        tunOutPktsPerSec: Double? = nil,
+        utunName: String? = nil,
+        appMsgCount: Int64? = nil,
+        appMsgPerMin: Double? = nil,
+        pathReconcileCount: Int64? = nil,
+        snapshotPushCount: Int64? = nil
     ) {
         self.updatedAtUnix = updatedAtUnix
         self.physFootprintBytes = physFootprintBytes
@@ -300,6 +323,16 @@ public struct TunnelMetrics: Codable, Sendable, Equatable {
         self.uploadBytes = uploadBytes
         self.downloadBytes = downloadBytes
         self.connections = connections
+        self.sampleIntervalSecs = sampleIntervalSecs
+        self.cpuPercent = cpuPercent
+        self.gcPerMin = gcPerMin
+        self.tunInPktsPerSec = tunInPktsPerSec
+        self.tunOutPktsPerSec = tunOutPktsPerSec
+        self.utunName = utunName
+        self.appMsgCount = appMsgCount
+        self.appMsgPerMin = appMsgPerMin
+        self.pathReconcileCount = pathReconcileCount
+        self.snapshotPushCount = snapshotPushCount
     }
 }
 

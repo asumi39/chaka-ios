@@ -19,6 +19,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let extensionBundleID = Bundle(for: PacketTunnelProvider.self).bundleIdentifier ?? "xyz.asumi.chaka.tunnel"
     private let logger = Logger(subsystem: extensionBundleID, category: "tunnel")
     private let rpcQueue = DispatchQueue(label: "\(extensionBundleID).rpc", qos: .userInitiated)
+    private let appMessageQueue = DispatchQueue(label: "\(extensionBundleID).appmsg", qos: .userInitiated)
     private let pathQueue = DispatchQueue(label: "\(extensionBundleID).path", qos: .utility)
 
     private var pathMonitor: NWPathMonitor?
@@ -32,6 +33,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var persistWorkItem: DispatchWorkItem?
     private var metricsTimer: DispatchSourceTimer?
     private var peakPhysFootprintBytes: Int64 = 0
+    private var activeUtunName: String?
+    private let diagLock = NSLock()
+    private var appMsgCount: Int64 = 0
+    private var pathReconcileCount: Int64 = 0
+    private var snapshotPushCount: Int64 = 0
+    private var prevSample: (
+        uptime: TimeInterval,
+        cpu: Double,
+        numGC: Int64,
+        tunInPkts: Int64,
+        tunOutPkts: Int64,
+        appMsgs: Int64
+    )?
 
     private var appGroupID: String {
         TunnelIPC.resolveAppGroupID(bundle: Bundle(for: Self.self))
@@ -116,17 +130,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.rpcQueue.async {
                     do {
                         TunnelIPC.saveStartupStage("discover_utun_fd", in: dataDir)
-                        guard let rawFD = self.discoverUtunFileDescriptor() else {
+                        guard let utun = self.discoverUtunFileDescriptor() else {
                             throw self.makeError(code: 1001, message: "Could not locate utun file descriptor for Packet Tunnel.")
                         }
-                        let dupedFD = dup(rawFD)
+                        let dupedFD = dup(utun.fd)
                         guard dupedFD >= 0 else {
-                            throw self.makeError(code: 1002, message: "dup(\(rawFD)) failed with errno \(errno).")
+                            throw self.makeError(code: 1002, message: "dup(\(utun.fd)) failed with errno \(errno).")
                         }
 
                         TunnelIPC.saveStartupStage("start_core", in: dataDir)
                         try ChakaCoreRuntime.start(tunFd: Int64(dupedFD))
 
+                        self.diagLock.lock()
+                        self.activeUtunName = utun.name
+                        self.diagLock.unlock()
                         TunnelIPC.saveTunnelError(nil, in: dataDir)
                         TunnelIPC.saveStartupStage("connected", in: dataDir)
                         self.isTunnelRunning = true
@@ -151,6 +168,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         stopMetricsSampler()
         rpcQueue.async { [weak self] in
             self?.isTunnelRunning = false
+            self?.diagLock.lock()
+            self?.activeUtunName = nil
+            self?.diagLock.unlock()
             ChakaCoreRuntime.shutdown()
             if let self {
                 let dir = self.dataDirectory
@@ -187,9 +207,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler?(nil)
             return
         }
-        // Separate from rpcQueue (tunnel start/stop) so state.get polls are
-        // not serialized behind a long Connect() on the same queue.
-        DispatchQueue.global(qos: .userInitiated).async {
+        diagLock.lock()
+        appMsgCount += 1
+        diagLock.unlock()
+        // Dedicated serial queue: stays separate from rpcQueue (tunnel start/stop)
+        // while bounding concurrency so bursts of host RPCs cannot flood GCD threads.
+        appMessageQueue.async {
             let response = ChakaCoreRuntime.call(reqString)
             completionHandler?(response.data(using: .utf8))
         }
@@ -228,11 +251,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         let dns = NEDNSSettings(servers: [TunnelIPC.tunDNSServer])
         dns.matchDomains = [""]
+        dns.matchDomainsNoSearch = true
         settings.dnsSettings = dns
         return settings
     }
 
-    private func discoverUtunFileDescriptor() -> Int32? {
+    private func discoverUtunFileDescriptor() -> (fd: Int32, name: String)? {
         var rl = rlimit()
         var maxFD: Int32 = 1024
         if getrlimit(RLIMIT_NOFILE, &rl) == 0, rl.rlim_cur > 0 {
@@ -240,7 +264,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             maxFD = Int32(clamped)
         }
         var buf = [CChar](repeating: 0, count: Int(IFNAMSIZ) + 16)
-        var found: Int32?
+        var found: (fd: Int32, name: String)?
         for fd: Int32 in 0..<maxFD {
             var len = socklen_t(buf.count)
             buf[0] = 0
@@ -248,7 +272,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if rc == 0 {
                 let name = String(cString: buf)
                 if name.hasPrefix("utun") {
-                    found = fd
+                    found = (fd, name)
                 }
             }
         }
@@ -307,6 +331,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let item = DispatchWorkItem { [weak self] in
                 guard let self, self.isTunnelRunning else { return }
                 self.lastReconcileAt = Date()
+                self.diagLock.lock()
+                self.pathReconcileCount += 1
+                self.diagLock.unlock()
                 DispatchQueue.global(qos: .utility).async {
                     ChakaCoreRuntime.reconcileNetwork()
                 }
@@ -347,6 +374,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     if let data = json.data(using: .utf8) {
                         TunnelIPC.saveCachedSnapshotData(data, in: self.dataDirectory)
                     }
+                    self.diagLock.lock()
+                    self.snapshotPushCount += 1
+                    self.diagLock.unlock()
                     self.postStateChangedNotification()
                 }
             }
@@ -375,6 +405,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startMetricsSampler() {
         stopMetricsSampler()
         peakPhysFootprintBytes = 0
+        prevSample = nil
+        diagLock.lock()
+        appMsgCount = 0
+        pathReconcileCount = 0
+        snapshotPushCount = 0
+        diagLock.unlock()
         let timer = DispatchSource.makeTimerSource(queue: persistQueue)
         timer.schedule(deadline: .now() + 2, repeating: 5)
         timer.setEventHandler { [weak self] in
@@ -390,6 +426,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func sampleMetrics() {
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &info) {
@@ -422,7 +460,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             downloadBytes = (obj["downloadBytes"] as? NSNumber)?.int64Value ?? 0
             connections = (obj["connections"] as? NSNumber)?.int64Value ?? 0
         }
-        let tun = Self.utunCounters()
+        diagLock.lock()
+        let utunName = activeUtunName
+        let curAppMsgs = appMsgCount
+        let curPathReconciles = pathReconcileCount
+        let curSnapshotPushes = snapshotPushCount
+        diagLock.unlock()
+        let tun = Self.utunCounters(interfaceName: utunName)
+
+        var intervalSecs: Double?
+        var cpuPct: Double?
+        var gcRate: Double?
+        var inPktsRate: Double?
+        var outPktsRate: Double?
+        var appMsgRate: Double?
+        if let prev = prevSample {
+            let dt = nowUptime - prev.uptime
+            if dt >= 0.5 {
+                intervalSecs = dt
+                cpuPct = max(0, (cpu - prev.cpu) / dt * 100.0)
+                gcRate = max(0, Double(numGC - prev.numGC) / dt * 60.0)
+                inPktsRate = max(0, Double(tun.inPackets - prev.tunInPkts) / dt)
+                outPktsRate = max(0, Double(tun.outPackets - prev.tunOutPkts) / dt)
+                appMsgRate = max(0, Double(curAppMsgs - prev.appMsgs) / dt * 60.0)
+            }
+        }
+        prevSample = (nowUptime, cpu, numGC, tun.inPackets, tun.outPackets, curAppMsgs)
 
         TunnelIPC.saveTunnelMetrics(
             TunnelMetrics(
@@ -440,16 +503,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 tunOutBytes: tun.outBytes,
                 uploadBytes: uploadBytes,
                 downloadBytes: downloadBytes,
-                connections: connections
+                connections: connections,
+                sampleIntervalSecs: intervalSecs,
+                cpuPercent: cpuPct,
+                gcPerMin: gcRate,
+                tunInPktsPerSec: inPktsRate,
+                tunOutPktsPerSec: outPktsRate,
+                utunName: utunName,
+                appMsgCount: curAppMsgs,
+                appMsgPerMin: appMsgRate,
+                pathReconcileCount: curPathReconciles,
+                snapshotPushCount: curSnapshotPushes
             ),
             in: dataDirectory
         )
     }
 
-    /// Sum utun* interface counters (getifaddrs AF_LINK if_data). Includes
-    /// every packet the system pushed into / pulled out of the tunnel, so a
-    /// routing/DNS loop is visible as packet counts racing while idle.
-    private static func utunCounters() -> (inPackets: Int64, outPackets: Int64, inBytes: Int64, outBytes: Int64) {
+    /// Read utun interface counters (getifaddrs AF_LINK if_data) scoped to
+    /// Chaka's own utun interface when known, so unrelated system utun* traffic
+    /// (iCloud Private Relay, IPSec, Continuity) does not pollute diagnostics.
+    private static func utunCounters(interfaceName: String?) -> (inPackets: Int64, outPackets: Int64, inBytes: Int64, outBytes: Int64) {
         var result: (Int64, Int64, Int64, Int64) = (0, 0, 0, 0)
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
@@ -457,7 +530,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let cur = ptr {
             let name = String(cString: cur.pointee.ifa_name)
-            if name.hasPrefix("utun"),
+            let matches = interfaceName.map { name == $0 } ?? name.hasPrefix("utun")
+            if matches,
                let addr = cur.pointee.ifa_addr,
                addr.pointee.sa_family == UInt8(AF_LINK),
                let dataPtr = cur.pointee.ifa_data {

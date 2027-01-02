@@ -26,6 +26,15 @@ enum TunnelManagerError: LocalizedError {
     }
 }
 
+struct HostTunnelDiagnostics: Sendable, Equatable {
+    let statusDelivered: Int
+    let statusDuplicates: Int
+    let statusIgnored: Int
+    let loadPrefsCalls: Int
+    let savePrefsCalls: Int
+    let providerRPCCalls: Int
+}
+
 /// Manages `NETunnelProviderManager` lifecycle and enforces exclusive ownership of
 /// App Group storage between the Host App (offline mode) and `ChakaTunnel.appex` (connected mode).
 final class TunnelManager: @unchecked Sendable {
@@ -36,10 +45,19 @@ final class TunnelManager: @unchecked Sendable {
     var onSnapshotPush: (@Sendable (String) -> Void)?
 
     private let stateQueue = DispatchQueue(label: "\(Bundle.main.bundleIdentifier ?? "xyz.asumi.chaka").ios.tunnelmgr")
+    private let coreQueue = DispatchQueue(label: "\(Bundle.main.bundleIdentifier ?? "xyz.asumi.chaka").ios.offlinecore", qos: .userInitiated)
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
     private var darwinObserverRegistered = false
     private var offlineCoreActive = false
+    private var tunnelStarting = false
+    private var lastDeliveredStatus: NEVPNStatus?
+    private var diagStatusDelivered = 0
+    private var diagStatusDuplicates = 0
+    private var diagStatusIgnored = 0
+    private var diagLoadPrefsCalls = 0
+    private var diagSavePrefsCalls = 0
+    private var diagProviderRPCCalls = 0
 
     private var tunnelBundleIdentifier: String {
         let hostID = Bundle.main.bundleIdentifier ?? "xyz.asumi.chaka"
@@ -65,7 +83,9 @@ final class TunnelManager: @unchecked Sendable {
     }
 
     var currentStatus: NEVPNStatus {
-        manager?.connection.status ?? .invalid
+        stateQueue.sync {
+            manager?.connection.status ?? .invalid
+        }
     }
 
     var isTunnelActive: Bool {
@@ -73,10 +93,41 @@ final class TunnelManager: @unchecked Sendable {
         return status == .connected || status == .connecting || status == .reasserting
     }
 
+    var isStartingTunnel: Bool {
+        stateQueue.sync { tunnelStarting }
+    }
+
+    func hostDiagnostics() -> HostTunnelDiagnostics {
+        stateQueue.sync {
+            HostTunnelDiagnostics(
+                statusDelivered: diagStatusDelivered,
+                statusDuplicates: diagStatusDuplicates,
+                statusIgnored: diagStatusIgnored,
+                loadPrefsCalls: diagLoadPrefsCalls,
+                savePrefsCalls: diagSavePrefsCalls,
+                providerRPCCalls: diagProviderRPCCalls
+            )
+        }
+    }
+
+    private func cachedManager() -> NETunnelProviderManager? {
+        stateQueue.sync { manager }
+    }
+
+    private func currentOrLoadedManager() async -> NETunnelProviderManager? {
+        if let existing = cachedManager() {
+            return existing
+        }
+        return await loadManager()
+    }
+
     func loadManager() async -> NETunnelProviderManager? {
         #if targetEnvironment(simulator)
         return nil
         #else
+        stateQueue.sync {
+            diagLoadPrefsCalls += 1
+        }
         return await withCheckedContinuation { continuation in
             NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
                 guard let self else {
@@ -87,6 +138,9 @@ final class TunnelManager: @unchecked Sendable {
                     (mgr.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == self.tunnelBundleIdentifier
                 }
                 self.stateQueue.sync {
+                    if self.manager !== matched {
+                        self.lastDeliveredStatus = nil
+                    }
                     self.manager = matched
                 }
                 continuation.resume(returning: matched)
@@ -100,34 +154,65 @@ final class TunnelManager: @unchecked Sendable {
         throw TunnelManagerError.simulatorUnsupported
         #else
         let target: NETunnelProviderManager
-        if let existing = await loadManager() {
+        let isNew: Bool
+        if let existing = await currentOrLoadedManager() {
+            try? await reloadPreferences(existing)
             target = existing
+            isNew = false
         } else {
             target = NETunnelProviderManager()
+            isNew = true
         }
 
-        let proto = (target.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
-        proto.providerBundleIdentifier = tunnelBundleIdentifier
-        proto.serverAddress = "Chaka"
-        proto.disconnectOnSleep = false
-        proto.includeAllNetworks = false
-        proto.excludeLocalNetworks = true
-        target.protocolConfiguration = proto
-        target.localizedDescription = "Chaka"
-        target.isEnabled = true
+        let existingProto = target.protocolConfiguration as? NETunnelProviderProtocol
+        let hasExpectedOnDemandRule: Bool = {
+            if enableOnDemand {
+                guard let rules = target.onDemandRules, rules.count == 1,
+                      let connectRule = rules.first as? NEOnDemandRuleConnect else {
+                    return false
+                }
+                return connectRule.interfaceTypeMatch == .any
+            }
+            return target.onDemandRules?.isEmpty ?? true
+        }()
+        let needsSave = isNew
+            || existingProto?.providerBundleIdentifier != tunnelBundleIdentifier
+            || existingProto?.serverAddress != "Chaka"
+            || existingProto?.disconnectOnSleep != false
+            || existingProto?.includeAllNetworks != false
+            || existingProto?.excludeLocalNetworks != true
+            || target.localizedDescription != "Chaka"
+            || !target.isEnabled
+            || target.isOnDemandEnabled != enableOnDemand
+            || !hasExpectedOnDemandRule
 
-        target.isOnDemandEnabled = enableOnDemand
-        if enableOnDemand {
-            let rule = NEOnDemandRuleConnect()
-            rule.interfaceTypeMatch = .any
-            target.onDemandRules = [rule]
-        } else {
-            target.onDemandRules = nil
+        if needsSave {
+            let proto = existingProto ?? NETunnelProviderProtocol()
+            proto.providerBundleIdentifier = tunnelBundleIdentifier
+            proto.serverAddress = "Chaka"
+            proto.disconnectOnSleep = false
+            proto.includeAllNetworks = false
+            proto.excludeLocalNetworks = true
+            target.protocolConfiguration = proto
+            target.localizedDescription = "Chaka"
+            target.isEnabled = true
+
+            target.isOnDemandEnabled = enableOnDemand
+            if enableOnDemand {
+                let rule = NEOnDemandRuleConnect()
+                rule.interfaceTypeMatch = .any
+                target.onDemandRules = [rule]
+            } else {
+                target.onDemandRules = nil
+            }
+
+            try await savePreferences(target)
+            try await reloadPreferences(target)
         }
-
-        try await savePreferences(target)
-        try await reloadPreferences(target)
         stateQueue.sync {
+            if self.manager !== target {
+                self.lastDeliveredStatus = nil
+            }
             self.manager = target
         }
         return target
@@ -136,7 +221,7 @@ final class TunnelManager: @unchecked Sendable {
 
     func syncOnDemandPreference(enabled: Bool, hasBoundAccount: Bool) async {
         #if !targetEnvironment(simulator)
-        guard let existing = await loadManager() else { return }
+        guard let existing = await currentOrLoadedManager() else { return }
         // Only arm On-Demand after the tunnel is actually connected so failed startups
         // or signed-out states cannot spin in an infinite iOS reconnect loop.
         let shouldDemand = enabled && hasBoundAccount && existing.connection.status == .connected
@@ -160,20 +245,35 @@ final class TunnelManager: @unchecked Sendable {
         // Warm referenced rule-provider assets while the Host App still has direct network and RAM.
         await prefetchAssetsIfNeeded()
 
-        // Release offline host-app core ownership before launching the isolated extension.
-        await shutdownOfflineCoreAsync()
+        // Block offline-core resurrection during the handoff window between
+        // shutdownOfflineCoreAsync() and startVPNTunnel() transitioning status.
+        stateQueue.sync {
+            tunnelStarting = true
+        }
+        do {
+            // Release offline host-app core ownership before launching the isolated extension.
+            await shutdownOfflineCoreAsync()
 
-        let mgr = try await ensureManager(enableOnDemand: false)
-        TunnelIPC.resetCrashLoopGuard(in: dataDirectory)
-        TunnelIPC.saveTunnelError(nil, in: dataDirectory)
-        TunnelIPC.saveStartupStage("launching_extension", in: dataDirectory)
-        try mgr.connection.startVPNTunnel()
+            let mgr = try await ensureManager(enableOnDemand: false)
+            TunnelIPC.resetCrashLoopGuard(in: dataDirectory)
+            TunnelIPC.saveTunnelError(nil, in: dataDirectory)
+            TunnelIPC.saveStartupStage("launching_extension", in: dataDirectory)
+            try mgr.connection.startVPNTunnel()
+        } catch {
+            stateQueue.sync {
+                tunnelStarting = false
+            }
+            throw error
+        }
         #endif
     }
 
     func stopTunnel() async {
         #if !targetEnvironment(simulator)
-        guard let mgr = await loadManager() else { return }
+        stateQueue.sync {
+            tunnelStarting = false
+        }
+        guard let mgr = await currentOrLoadedManager() else { return }
         // Disable On-Demand before stopping, otherwise iOS immediately reconnects.
         if mgr.isOnDemandEnabled || mgr.onDemandRules?.isEmpty == false {
             mgr.isOnDemandEnabled = false
@@ -185,11 +285,11 @@ final class TunnelManager: @unchecked Sendable {
     }
 
     func prefetchAssetsIfNeeded() async {
-        let shouldPrefetch = stateQueue.sync { offlineCoreActive }
-        guard shouldPrefetch else { return }
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                ChakaCoreRuntime.prefetchAssets(timeoutSeconds: 8)
+            coreQueue.async {
+                if self.offlineCoreActive {
+                    ChakaCoreRuntime.prefetchAssets(timeoutSeconds: 8)
+                }
                 continuation.resume()
             }
         }
@@ -225,13 +325,16 @@ final class TunnelManager: @unchecked Sendable {
     }
 
     func sendProviderRPC(_ requestJSON: String) async throws -> String {
-        guard let mgr = await loadManager(),
+        guard let mgr = await currentOrLoadedManager(),
               let session = mgr.connection as? NETunnelProviderSession,
               session.status == .connected || session.status == .reasserting else {
             throw TunnelManagerError.tunnelNotConnected
         }
         guard let data = requestJSON.data(using: .utf8) else {
             throw RPCError(code: "encode_error", message: "Invalid UTF-8 RPC payload")
+        }
+        stateQueue.sync {
+            diagProviderRPCCalls += 1
         }
         return try await withCheckedThrowingContinuation { continuation in
             do {
@@ -250,54 +353,66 @@ final class TunnelManager: @unchecked Sendable {
         }
     }
 
+    private func ensureOfflineCoreInitializedOnCoreQueue() throws {
+        if offlineCoreActive { return }
+        try ChakaCoreRuntime.initialize(
+            dataDir: dataDirectory.path,
+            // 128 MiB soft cap: 0 meant ConfigureMobileMemory was skipped
+            // entirely in the host (unbounded Go heap + all-core GOMAXPROCS),
+            // which left host footprint at ~560 MB after handoff.
+            memoryLimitMB: 128
+        )
+        ChakaCoreRuntime.setStateCallback { [weak self] rawJSON in
+            self?.onSnapshotPush?(rawJSON)
+        }
+        offlineCoreActive = true
+    }
+
     func ensureOfflineCoreInitialized() throws {
-        try stateQueue.sync {
-            if offlineCoreActive { return }
-            try ChakaCoreRuntime.initialize(
-                dataDir: dataDirectory.path,
-                // 128 MiB soft cap: 0 meant ConfigureMobileMemory was skipped
-                // entirely in the host (unbounded Go heap + all-core GOMAXPROCS),
-                // which left host footprint at ~560 MB after handoff.
-                memoryLimitMB: 128
-            )
-            ChakaCoreRuntime.setStateCallback { [weak self] rawJSON in
-                self?.onSnapshotPush?(rawJSON)
-            }
-            offlineCoreActive = true
+        try coreQueue.sync {
+            try ensureOfflineCoreInitializedOnCoreQueue()
         }
     }
 
     func callOfflineCore(_ requestJSON: String) throws -> String {
-        try ensureOfflineCoreInitialized()
-        return ChakaCoreRuntime.call(requestJSON)
+        try coreQueue.sync {
+            try ensureOfflineCoreInitializedOnCoreQueue()
+            return ChakaCoreRuntime.call(requestJSON)
+        }
     }
 
-    func shutdownOfflineCore() {
-        let wasActive = stateQueue.sync { () -> Bool in
-            guard offlineCoreActive else { return false }
-            offlineCoreActive = false
-            return true
-        }
-        if wasActive {
-            // Go Disconnect() is synchronous and can take a while; never run
-            // it on the caller's thread (status observer is on .main, and
-            // connect actions run on @MainActor).
-            DispatchQueue.global(qos: .userInitiated).async {
-                ChakaCoreRuntime.shutdown()
+    func callOfflineCoreAsync(_ requestJSON: String) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            coreQueue.async {
+                do {
+                    try self.ensureOfflineCoreInitializedOnCoreQueue()
+                    let response = ChakaCoreRuntime.call(requestJSON)
+                    continuation.resume(returning: response)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
         }
     }
 
-    func shutdownOfflineCoreAsync() async {
-        let wasActive = stateQueue.sync { () -> Bool in
-            guard offlineCoreActive else { return false }
-            offlineCoreActive = false
-            return true
+    func shutdownOfflineCore() {
+        // Go Disconnect() is synchronous and can take a while; serialize on
+        // coreQueue off the caller's thread so it never races with offline RPCs
+        // or blocks @MainActor.
+        coreQueue.async {
+            guard self.offlineCoreActive else { return }
+            self.offlineCoreActive = false
+            ChakaCoreRuntime.shutdown()
         }
-        guard wasActive else { return }
+    }
+
+    func shutdownOfflineCoreAsync() async {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                ChakaCoreRuntime.shutdown()
+            coreQueue.async {
+                if self.offlineCoreActive {
+                    self.offlineCoreActive = false
+                    ChakaCoreRuntime.shutdown()
+                }
                 continuation.resume()
             }
         }
@@ -308,6 +423,9 @@ final class TunnelManager: @unchecked Sendable {
     }
 
     private func savePreferences(_ target: NETunnelProviderManager) async throws {
+        stateQueue.sync {
+            diagSavePrefsCalls += 1
+        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             target.saveToPreferences { error in
                 if let error {
@@ -337,13 +455,34 @@ final class TunnelManager: @unchecked Sendable {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self else { return }
-            if let connection = notification.object as? NEVPNConnection {
-                if connection.status == .connected || connection.status == .connecting {
-                    self.shutdownOfflineCore()
-                }
-                self.onStatusChange?(connection.status)
+            guard let self,
+                  let connection = notification.object as? NEVPNConnection else {
+                return
             }
+            let status = connection.status
+            let shouldDeliver = self.stateQueue.sync { () -> Bool in
+                // Ignore notifications from stale or foreign NEVPNConnection instances
+                // (e.g. previous NETunnelProviderManager sessions created by loadAllFromPreferences).
+                if let activeConn = self.manager?.connection, connection !== activeConn {
+                    self.diagStatusIgnored += 1
+                    return false
+                }
+                if status == .connecting || status == .connected || status == .disconnected {
+                    self.tunnelStarting = false
+                }
+                if let last = self.lastDeliveredStatus, last == status {
+                    self.diagStatusDuplicates += 1
+                    return false
+                }
+                self.lastDeliveredStatus = status
+                self.diagStatusDelivered += 1
+                return true
+            }
+            guard shouldDeliver else { return }
+            if status == .connected || status == .connecting {
+                self.shutdownOfflineCore()
+            }
+            self.onStatusChange?(status)
         }
 
         let name = CFNotificationName(TunnelIPC.stateChangedNotificationName(for: appGroupID) as CFString)
@@ -384,18 +523,9 @@ final class HybridIOSCoreTransport: CoreRPCTransport, @unchecked Sendable {
         if status == .connected || status == .reasserting {
             return try await tunnelManager.sendProviderRPC(requestJSON)
         }
-        if status == .connecting || status == .disconnecting {
+        if status == .connecting || status == .disconnecting || tunnelManager.isStartingTunnel {
             throw TunnelManagerError.tunnelTransitioning
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let response = try self.tunnelManager.callOfflineCore(requestJSON)
-                    continuation.resume(returning: response)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
+        return try await tunnelManager.callOfflineCoreAsync(requestJSON)
     }
 }

@@ -61,6 +61,10 @@ final class AppStore: ObservableObject {
         tunnelManager.onStatusChange = { [weak self] status in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                // Deduplicate repeated identical status notifications so a
+                // re-posted .connected never fires @Published redraws or
+                // re-runs On-Demand/RPC handoffs in a feedback loop.
+                guard status != self.vpnStatus else { return }
                 self.vpnStatus = status
                 switch status {
                 case .connecting:
@@ -228,7 +232,13 @@ final class AppStore: ObservableObject {
                     // compete with first-frame rendering on cold start.
                     Task { [weak self] in
                         try? await Task.sleep(nanoseconds: 3_000_000_000)
-                        guard let self, self.isSceneActive else { return }
+                        guard let self,
+                              self.isSceneActive,
+                              self.vpnStatus != .connecting,
+                              self.vpnStatus != .disconnecting,
+                              !self.tunnelManager.isStartingTunnel else {
+                            return
+                        }
                         self.checkForUpdates(force: false)
                     }
                 }
